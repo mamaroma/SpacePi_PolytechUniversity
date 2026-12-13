@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../AuthContext";
+import { SATELLITE_DOCS_INDEX } from "../data/satelliteDocs";
 import {
   fetchSatellitesInfo,
   createSatelliteInfo,
@@ -30,6 +32,7 @@ function Field({ label, value, mono }) {
 
 function SatelliteCard({ sat, isEditor, onDelete }) {
   const status = STATUS_LABEL[sat.status] ?? STATUS_LABEL.active;
+  const documentation = SATELLITE_DOCS_INDEX[sat.id];
   return (
     <article className="sat-doc-card">
       {sat.image_url && (
@@ -51,7 +54,7 @@ function SatelliteCard({ sat, isEditor, onDelete }) {
           className="sat-doc-status"
           style={{ color: status.color, borderColor: status.color }}
         >
-          {status.label}
+          {sat.status === "announced" ? documentation?.statusLabel ?? status.label : status.label}
         </span>
       </header>
 
@@ -78,8 +81,13 @@ function SatelliteCard({ sat, isEditor, onDelete }) {
         <Field label="Масса"       value={sat.mass_kg && `${sat.mass_kg} кг`} mono />
       </div>
 
-      {(sat.source_url || isEditor) && (
+      {(documentation || sat.source_url || isEditor) && (
         <footer className="sat-doc-footer">
+          {documentation && (
+            <Link to={`/documentation/satellites/${sat.id}`} className="btn btn-sm">
+              Документация
+            </Link>
+          )}
           {sat.source_url && (
             <a
               href={sat.source_url}

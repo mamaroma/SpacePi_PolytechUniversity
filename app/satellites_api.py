@@ -217,6 +217,50 @@ _DEFAULT: list[dict] = [
         "source_url": "https://spacepi.space",
     },
     {
+        "id": "polytech-universe-8",
+        "name": "Юрий Кондратюк",
+        "name_en": "Polytech Universe-8",
+        "norad": None,
+        "launch_date": None,
+        "orbit_alt_km": None,
+        "frequency_mhz": 437.47,
+        "protocol": "Доступен",
+        "form_factor": "3U CubeSat",
+        "mass_kg": 5.0,
+        "status": "announced",
+        "mission": "Измерение уровней электромагнитного излучения и исследование управления группировкой малых спутников",
+        "description": (
+            "Аппарат СПбПУ и ООО «СТЦ» в рамках проекта Space-π, названный "
+            "в честь инженера Юрия Васильевича Кондратюка. На борту — "
+            "двухканальный радиоприёмник, газовый двигатель малой тяги "
+            "и система ориентации и стабилизации. Дата запуска определяется."
+        ),
+        "image_url": None,
+        "source_url": "",
+    },
+    {
+        "id": "polytech-universe-9",
+        "name": "Академик Амбарцумян",
+        "name_en": "Polytech Universe-9",
+        "norad": None,
+        "launch_date": None,
+        "orbit_alt_km": None,
+        "frequency_mhz": 437.39,
+        "protocol": "Доступен",
+        "form_factor": "3U CubeSat",
+        "mass_kg": 5.0,
+        "status": "announced",
+        "mission": "Измерение уровней электромагнитного излучения и исследование управления группировкой малых спутников",
+        "description": (
+            "Аппарат СПбПУ и ООО «СТЦ» в рамках проекта Space-π, названный "
+            "в честь астрофизика Виктора Амазасповича Амбарцумяна. На борту — "
+            "двухканальный радиоприёмник, газовый двигатель малой тяги "
+            "и система ориентации и стабилизации. Дата запуска определяется."
+        ),
+        "image_url": None,
+        "source_url": "",
+    },
+    {
         "id": "cstp-5-2",
         "name": "CSTP-5.2",
         "name_en": "CSTP-5.2",
@@ -290,14 +334,7 @@ def _load() -> list[dict]:
             it["image_url"] = NEW_PU3
             changed = True
 
-    # Планируемые: актуальные карточки PU-7 / CSTP-5.2 / CSTP-5.3.
-    # Удаляем устаревшие заглушки PU-8/PU-9 и подтягиваем поля из _DEFAULT.
-    LEGACY_ANNOUNCED = {"polytech-universe-8", "polytech-universe-9"}
-    before = len(items)
-    items = [it for it in items if it.get("id") not in LEGACY_ANNOUNCED]
-    if len(items) != before:
-        changed = True
-
+    # Добавляем новые карточки и обновляем характеристики планируемых аппаратов.
     by_id = {it.get("id"): it for it in items}
     for d in _DEFAULT:
         if d.get("status") != "announced":
@@ -307,7 +344,6 @@ def _load() -> list[dict]:
             items.append(dict(d))
             changed = True
             continue
-        # Обновляем ТТХ у планируемых карточек (сертификаты Волвенко / СПбПУ).
         for key in (
             "name", "name_en", "orbit_alt_km", "frequency_mhz", "protocol",
             "form_factor", "mass_kg", "mission", "description", "source_url",
