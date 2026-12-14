@@ -660,10 +660,10 @@ export default function SatellitesPage() {
   return (
     <div className="app-body telemetry-page">
       <GuideBanner id="telemetry-intro-v3" icon={null}>
-        <strong>Телеметрия Polytech Universe.</strong> По умолчанию на глобусе весь
-        флот (включая планируемые PU-7, CSTP-5.2, CSTP-5.3). Клик по легенде слева
-        переносит камеру на спутник. Официально завершили миссию только <b>PU-1</b> и{" "}
-        <b>PU-2</b>; <b>PU-6</b> активен.
+        <strong>Телеметрия Polytech Universe.</strong> Сначала открывается карта 2D.
+        Нажмите «3D», чтобы открыть глобус, или выберите спутник в легенде,
+        чтобы перейти к нему. Для каждого дня с координатами показана последняя
+        отметка приёма за этот день по UTC.
       </GuideBanner>
 
       <div className="controls-card">
@@ -856,8 +856,11 @@ export default function SatellitesPage() {
           <aside className="telemetry-side telemetry-side--help">
             <div className="telemetry-side-title">О карте</div>
             <p>
-              Орбиты считаются по TLE/SGP4. Конус — зона радиовидимости относительно
-              высоты орбиты. WASD / стрелки — поворот, колёсико — зум.
+              Орбиты рассчитываются по TLE/SGP4.{" "}
+              {viewMode === "globe"
+                ? "Конус показывает зону радиовидимости. Вращайте глобус клавишами WASD или стрелками."
+                : "Окружность вокруг спутника показывает зону радиовидимости."}{" "}
+              Колёсико меняет масштаб.
             </p>
             <div className="telemetry-side-title" style={{ marginTop: 14 }}>Проект</div>
             <p>
