@@ -653,35 +653,52 @@ def _get_published_news(session: Session, news_id: str) -> NewsItem:
     return item
 
 
-@router.get("/share/{news_id}")
-def share_news(news_id: str, session: Session = Depends(get_session)):
-    """HTML with OpenGraph tags for VK link preview."""
-    item = _get_published_news(session, news_id)
-    data = _item_to_dict(item)
-    title = html.escape(data.get("title") or "Новость PolySpace")
-    description = html.escape(data.get("description") or "")
-    image_url = (data.get("images") or [None])[0]
-    if image_url:
+def _news_metadata(item: NewsItem) -> tuple[str, str]:
+    title = html.escape(item.title)
+    description = html.escape(item.description)
+    canonical = html.escape(f"https://poly-space.ru/news/{item.id}")
+    images = _get_images(item)
+    image_meta = ""
+    if images:
+        image_url = images[0]
         if image_url.startswith("/"):
             image_url = f"https://poly-space.ru{image_url}"
-        image_meta = f'<meta property="og:image" content="{html.escape(image_url)}" />'
-    else:
-        image_meta = ""
+        image_url = html.escape(image_url)
+        image_meta = (
+            f'<meta property="og:image" content="{image_url}" />\n'
+            f'<meta name="twitter:image" content="{image_url}" />'
+        )
 
-    canonical = f"https://poly-space.ru/news/{news_id}"
-    body = f"""<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8" />
-  <title>{title}</title>
+    metadata = f"""<title>{title}</title>
   <meta name="description" content="{description}" />
+  <link rel="canonical" href="{canonical}" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="PolySpace" />
   <meta property="og:title" content="{title}" />
   <meta property="og:description" content="{description}" />
   <meta property="og:url" content="{canonical}" />
   {image_meta}
-  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:card" content="{'summary_large_image' if images else 'summary'}" />
+  <meta name="twitter:title" content="{title}" />
+  <meta name="twitter:description" content="{description}" />"""
+    return metadata, canonical
+
+
+@router.get("/meta/{news_id}", include_in_schema=False)
+def news_metadata(news_id: str, session: Session = Depends(get_session)):
+    metadata, _ = _news_metadata(_get_published_news(session, news_id))
+    return HTMLResponse(metadata, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/share/{news_id}")
+def share_news(news_id: str, session: Session = Depends(get_session)):
+    """Keep the original share route for existing VK publications."""
+    metadata, canonical = _news_metadata(_get_published_news(session, news_id))
+    body = f"""<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  {metadata}
   <meta http-equiv="refresh" content="0; url={canonical}" />
 </head>
 <body>Redirecting to <a href="{canonical}">{canonical}</a></body>

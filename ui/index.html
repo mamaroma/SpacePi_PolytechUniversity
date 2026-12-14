@@ -4,8 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#130e22" />
+    <!--# if expr="$news_metadata" -->
+    <!--# include virtual="$news_metadata" -->
+    <!--# else -->
     <meta name="description" content="PolySpace Ground Station — наземная станция приёма и визуализации данных со спутников Polytech Universe (СПбПУ)." />
     <title>PolySpace Ground Station</title>
+    <!--# endif -->
     <link rel="icon" type="image/png" href="/favicon.png" />
 
     <!-- Pre-connect к карточным CDN, ускоряет первый рендер карты -->

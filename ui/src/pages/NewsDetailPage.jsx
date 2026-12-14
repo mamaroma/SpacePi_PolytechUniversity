@@ -23,6 +23,13 @@ export default function NewsDetailPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
+  const articleTitle = item?.title;
+
+  useEffect(() => {
+    if (!articleTitle) return;
+    document.title = articleTitle;
+    return () => { document.title = "PolySpace Ground Station"; };
+  }, [articleTitle]);
 
   useEffect(() => {
     setLoading(true);

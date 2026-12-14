@@ -220,7 +220,47 @@ function NewsFeedCard({ item, isEditor, onDelete, onEdit, onRepostVk, showVk }) 
   const [fullText, setFullText] = useState(null);
   const [textError, setTextError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [copyStatus, setCopyStatus] = useState("");
+  const copyFallback = useRef(null);
   const tags = item.tags || [];
+  const newsPath = `/news/${encodeURIComponent(item.id)}`;
+  const newsUrl = new URL(newsPath, window.location.origin).href;
+
+  useEffect(() => {
+    if (copyStatus === "manual") {
+      copyFallback.current?.focus();
+      copyFallback.current?.select();
+    }
+    if (copyStatus === "copied") {
+      const timeout = setTimeout(() => setCopyStatus(""), 3000);
+      return () => clearTimeout(timeout);
+    }
+  }, [copyStatus]);
+
+  const copyNewsLink = async () => {
+    const clipboard = navigator.clipboard;
+    try {
+      if (clipboard?.write && typeof ClipboardItem !== "undefined") {
+        const link = document.createElement("a");
+        link.href = newsUrl;
+        link.textContent = item.title;
+        await clipboard.write([new ClipboardItem({
+          "text/plain": new Blob([newsUrl], { type: "text/plain" }),
+          "text/html": new Blob([link.outerHTML], { type: "text/html" }),
+        })]);
+        setCopyStatus("copied");
+        return;
+      }
+    } catch {
+      // Some browsers only allow plain text on the clipboard.
+    }
+    try {
+      await clipboard.writeText(newsUrl);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
+    }
+  };
 
   useEffect(() => {
     if (!expanded || fullText !== null) return;
@@ -311,9 +351,12 @@ function NewsFeedCard({ item, isEditor, onDelete, onEdit, onRepostVk, showVk }) 
             >
               {expanded ? "Свернуть новость" : "Развернуть новость"}
             </button>
-            <Link to={`/news/${item.id}`} className="btn btn-sm">
+            <Link to={newsPath} className="btn btn-sm">
               Открыть страницу
             </Link>
+            <button type="button" className="btn btn-sm" onClick={copyNewsLink}>
+              {copyStatus === "copied" ? "Ссылка скопирована" : "Копировать ссылку"}
+            </button>
             {isEditor && (
               <button
                 type="button"
@@ -334,6 +377,12 @@ function NewsFeedCard({ item, isEditor, onDelete, onEdit, onRepostVk, showVk }) 
               </button>
             )}
           </div>
+          {copyStatus === "manual" && (
+            <label className="nf-copy-fallback">
+              Скопируйте ссылку вручную
+              <input ref={copyFallback} className="form-input" readOnly value={newsUrl} />
+            </label>
+          )}
         </div>
       </div>
     </article>

@@ -1934,9 +1934,16 @@ input[type="password"]:focus, input[type="text"].token-input:focus {
 
 .nf-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
   align-items: center;
+}
+
+.nf-copy-fallback {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
 }
 
 /* ─── Legacy grid (kept for other refs) ──────────────── */

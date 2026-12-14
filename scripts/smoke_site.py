@@ -2,6 +2,8 @@
 import json
 import re
 import sys
+from html import unescape
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
@@ -26,6 +28,12 @@ def check(base: str) -> None:
     feed = json.loads(fetch(base, "/api/news/feed", "application/json"))
     if not isinstance(feed["items"], list) or not isinstance(feed["total"], int):
         raise RuntimeError("Unexpected response from the news feed")
+    if feed["items"]:
+        article = feed["items"][0]
+        page = fetch(base, "/news/" + quote(article["id"], safe=""), "text/html").decode()
+        titles = re.findall(r"<title>(.*?)</title>", page, re.DOTALL)
+        if [unescape(title) for title in titles] != [article["title"]]:
+            raise RuntimeError("The direct news link has the wrong title")
 
     catalog = json.loads(fetch(base, "/api/satellites/info", "application/json"))
     if not isinstance(catalog, list) or any("id" not in item or "name" not in item for item in catalog):
