@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import Globe from "react-globe.gl";
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { cubeSatModel } from "../data/cubeSatModel";
 
 
 const POLYTECH_HTML_DATA = [
@@ -11,13 +13,9 @@ const POLYTECH_HTML_DATA = [
 // --------------------
 // Utils
 // --------------------
-function isNum(x) {
-  return Number.isFinite(Number(x));
-}
 function validLatLon(lat, lon) {
-  const la = Number(lat),
-    lo = Number(lon);
-  return isNum(la) && isNum(lo) && la >= -90 && la <= 90 && lo >= -180 && lo <= 180;
+  return lat != null && lon != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lon))
+    && Math.abs(Number(lat)) <= 90 && Math.abs(Number(lon)) <= 180;
 }
 
 function splitByDateline(points) {
@@ -128,181 +126,36 @@ function makeGradientTrack(segment, r, baseColor, { chunks = 24 } = {}) {
   return lines;
 }
 
-// ── Текстура cubesat-снимка для 3D-спрайта ─────────────────────
-// Загружаем один раз и переиспользуем во всех инстансах. Если PNG не
-// загрузился (например, оффлайн-сборка), помечаем ref как «провален» и
-// откатываемся на старую emoji-рисовалку, чтобы карта не теряла маркер.
-const CUBESAT_TEXTURE_URL = "/cubesat-icon-256.png";
-let _cubesatTexture = null;
-let _cubesatTextureLoaded = false;
-let _cubesatTextureFailed = false;
-const _cubesatListeners = new Set();
-function _loadCubesatTexture() {
-  if (_cubesatTexture || _cubesatTextureFailed) return;
-  const loader = new THREE.TextureLoader();
-  loader.load(
-    CUBESAT_TEXTURE_URL,
-    (tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
-      _cubesatTexture = tex;
-      _cubesatTextureLoaded = true;
-      for (const fn of _cubesatListeners) {
-        try { fn(); } catch {}
-      }
-    },
-    undefined,
-    () => { _cubesatTextureFailed = true; }
-  );
-}
-_loadCubesatTexture();
-
-function makeEmojiCanvasTexture(glow) {
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  const gradient = ctx.createRadialGradient(size / 2, size / 2, 16, size / 2, size / 2, size / 2);
-  gradient.addColorStop(0, glow);
-  gradient.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, size, size);
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, 70, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(243,151,104,0.18)";
-  ctx.fill();
-  ctx.font = "138px system-ui, Apple Color Emoji, Segoe UI Emoji";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("🛰️", size / 2, size / 2 + 4);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * Создаёт спутниковый спрайт. По умолчанию использует реальное фото
- * cubesat-icon-256.png (с прозрачным фоном). Если текстура ещё не
- * загрузилась — рисует emoji-фолбэк, а после загрузки сама заменяет
- * текстуру на «настоящую» (через таймер ниже).
- */
-function makeLabeledSatTexture(label, color, shape = "diamond") {
-  const size = 128;
-  const c = document.createElement("canvas");
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext("2d");
-  const cx = size / 2;
-  const cy = size / 2;
-
-  // soft glow
-  const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, 56);
-  g.addColorStop(0, color);
-  g.addColorStop(0.45, color + "99");
-  g.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 56, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = color;
-  ctx.strokeStyle = "#0d0a18";
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  if (shape === "hex") {
-    for (let i = 0; i < 6; i++) {
-      const a = (Math.PI / 3) * i - Math.PI / 6;
-      const x = cx + Math.cos(a) * 34;
-      const y = cy + Math.sin(a) * 34;
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+function makeSatelliteModel(name, position, size, archived = false) {
+  const guideLight = new THREE.Vector3(0.35, 0.7, 0.65).normalize();
+  const parts = cubeSatModel(name).map(({ size: dimensions, position: offset, color }) => {
+    const geometry = new THREE.BoxGeometry(...dimensions);
+    const normals = geometry.getAttribute("normal");
+    const colors = new Float32Array(normals.count * 3);
+    const baseColor = new THREE.Color(color);
+    if (archived) baseColor.lerp(new THREE.Color("#93869a"), 0.2);
+    const shaded = new THREE.Color();
+    const normal = new THREE.Vector3();
+    for (let i = 0; i < normals.count; i++) {
+      normal.fromBufferAttribute(normals, i);
+      const brightness = 0.56 + 0.44 * Math.max(0, guideLight.dot(normal));
+      shaded.copy(baseColor).multiplyScalar(brightness).toArray(colors, i * 3);
     }
-    ctx.closePath();
-  } else if (shape === "circle") {
-    ctx.arc(cx, cy, 32, 0, Math.PI * 2);
-  } else if (shape === "square") {
-    const r = 10;
-    const x0 = cx - 30, y0 = cy - 30, w = 60, h = 60;
-    ctx.moveTo(x0 + r, y0);
-    ctx.arcTo(x0 + w, y0, x0 + w, y0 + h, r);
-    ctx.arcTo(x0 + w, y0 + h, x0, y0 + h, r);
-    ctx.arcTo(x0, y0 + h, x0, y0, r);
-    ctx.arcTo(x0, y0, x0 + w, y0, r);
-    ctx.closePath();
-  } else if (shape === "triangle") {
-    ctx.moveTo(cx, cy - 34);
-    ctx.lineTo(cx + 34, cy + 28);
-    ctx.lineTo(cx - 34, cy + 28);
-    ctx.closePath();
-  } else {
-    // diamond
-    ctx.moveTo(cx, cy - 36);
-    ctx.lineTo(cx + 34, cy);
-    ctx.lineTo(cx, cy + 36);
-    ctx.lineTo(cx - 34, cy);
-    ctx.closePath();
-  }
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = "#fff";
-  ctx.font = "bold 36px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(String(label), cx, cy + 1);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-const SAT_ICON_SHAPE = {
-  "Polytech_Universe-1": "diamond",
-  "Polytech_Universe-2": "square",
-  "Polytech_Universe-3": "hex",
-  "Polytech_Universe-4": "circle",
-  "Polytech_Universe-5": "triangle",
-  "Polytech_Universe-6": "diamond",
-  "Polytech_Universe-7": "hex",
-  "CSTP-5.2": "square",
-  "CSTP-5.3": "circle",
-};
-
-function satShortNum(name) {
-  const m = String(name).match(/(\d+)$/);
-  return m ? m[1] : "?";
-}
-
-function makeSatelliteSprite(r, opts = {}) {
-  const {
-    glow = "rgba(114,71,150,0.35)",
-    scale = 0.16,
-    satName = null,
-    color = "#9460b8",
-  } = opts;
-
-  let texture;
-  if (satName) {
-    const shape = SAT_ICON_SHAPE[satName] || "diamond";
-    texture = makeLabeledSatTexture(satShortNum(satName), color, shape);
-  } else {
-    const useCubesat = _cubesatTextureLoaded || !_cubesatTextureFailed;
-    texture = useCubesat && _cubesatTexture
-      ? _cubesatTexture
-      : makeEmojiCanvasTexture(glow);
-  }
-
-  const mat = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false,
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    geometry.translate(...offset);
+    return geometry;
   });
-  const spr = new THREE.Sprite(mat);
-  const s = r * scale;
-  spr.scale.set(s, s, s);
-  spr.userData.__glow = glow;
-  spr.userData.__satName = satName;
-  return spr;
+  const geometry = mergeGeometries(parts);
+  parts.forEach((part) => part.dispose());
+  const model = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true }));
+  model.name = name;
+  model.position.copy(position);
+  model.scale.setScalar(size);
+  model.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), position.clone().normalize());
+  model.rotateY(0.58);
+  model.rotateX(-0.4);
+  model.rotateZ(-0.22);
+  return model;
 }
 
 // --------------------
@@ -401,9 +254,6 @@ const ORBIT_ALT_KM = {
   "Polytech_Universe-4": 575,
   "Polytech_Universe-5": 575,
   "Polytech_Universe-6": 580,
-  "Polytech_Universe-7": 625,
-  "CSTP-5.2": 625,
-  "CSTP-5.3": 625,
 };
 export function orbitAltKmForSat(name) {
   return ORBIT_ALT_KM[name] ?? 565;
@@ -432,7 +282,6 @@ export default function GlobeCard({
   mapSats = new Set(),
   fleetColorMap = {},
   deadSatellites = {},
-  announcedSatellites = {},
   onSatelliteClick,
   focusTarget = null,
   receivedPoints = [],
@@ -471,15 +320,6 @@ export default function GlobeCard({
     target: null
   });
 
-  // Текстура cubesat загружается асинхронно. Чтобы перерисовать
-  // спрайт, когда она появится, держим простой tick.
-  const [textureTick, setTextureTick] = useState(0);
-  useEffect(() => {
-    if (_cubesatTextureLoaded) return undefined;
-    const fn = () => setTextureTick((t) => t + 1);
-    _cubesatListeners.add(fn);
-    return () => { _cubesatListeners.delete(fn); };
-  }, []);
   // true once the THREE.js scene is ready — guards the orbit drawing effect
   const [globeReady, setGlobeReady] = useState(false);
 
@@ -706,15 +546,8 @@ export default function GlobeCard({
     const R0 = typeof g.getGlobeRadius === "function" ? g.getGlobeRadius() : 100;
     let cleanupRaf = null;
 
-    // clear overlay
     const grp = overlayRef.current;
-    while (grp.children.length) grp.remove(grp.children[0]);
-
-    // remove old spotlight
-    if (beamRef.current.spot) scene.remove(beamRef.current.spot);
-    if (beamRef.current.target) scene.remove(beamRef.current.target);
-    beamRef.current.spot = null;
-    beamRef.current.target = null;
+    const satelliteModels = [];
 
     // orbit track — градиент по цвету выбранного КА
     const trackR = R0 * 1.01;
@@ -728,27 +561,16 @@ export default function GlobeCard({
       const lat = Number(current.lat);
       const lng = Number(current.lon);
 
-      // Высоту иконки спутника намеренно держим минимальной, чтобы
-      // 2D-карта (точка на поверхности) и 3D-глобус отображали аппарат
-      // в одной и той же географической точке без заметного «сдвига»
-      // от перспективной проекции 3D-сферы.
+      // A small visual offset keeps all faces of the model above the globe.
       const rSurface = R0 * 1.01;
-      const rSat = R0 * 1.022;
+      const rSat = R0 * 1.065;
 
       const satPos = llToXyz(lat, lng, rSat);
       const groundPos = llToXyz(lat, lng, rSurface);
 
-      // satellite sprite (clickable, уникальная иконка по номеру КА)
-      const primaryColor = fleetColorMap[sat] || "#9460b8";
-      const spr = makeSatelliteSprite(R0, {
-        scale: 0.17,
-        glow: "rgba(114,71,150,0.45)",
-        satName: sat,
-        color: primaryColor,
-      });
-      spr.position.copy(satPos);
-      spr.userData = { satName: sat, clickable: true };
-      grp.add(spr);
+      const model = makeSatelliteModel(sat, satPos, R0 * 0.16);
+      satelliteModels.push(model);
+      grp.add(model);
 
       // footprint sizes — масштаб зависит от высоты орбиты
       const altKm = orbitAltKmForSat(sat);
@@ -824,20 +646,9 @@ export default function GlobeCard({
       if (!mapSats.has(satName)) continue;
       if (satName === sat) continue;
       const isDead = !!deadSatellites[satName];
-      const isAnnounced = !!announcedSatellites[satName];
-      // «Тёплая» подгруппа: только официально архивные PU-1/2.
-      const isWarm =
-        satName === "Polytech_Universe-1" ||
-        satName === "Polytech_Universe-2";
-      const baseColor = fleetColorMap[satName] || (isDead ? "#5e4d78" : "#9460b8");
-      const color = isWarm ? "#f39768" : (isAnnounced ? baseColor : baseColor);
-
-      // Рисуем трек: для активных и для warm; чистые «архивные не-warm»
-      // (если такие появятся) — без линии, только маркер.
-      const extraTrack = (oData?.track ?? []).filter(p => validLatLon(p.lat, p.lon));
-      if (extraTrack.length >= 2 && (!isDead || isWarm || isAnnounced)) {
-        const extraSegs = splitByDateline(extraTrack.map(p => ({ lat: Number(p.lat), lon: Number(p.lon), ts_utc: p.ts_utc })));
-        for (const seg of extraSegs) {
+      const color = fleetColorMap[satName] || "#9460b8";
+      if (!isDead) {
+        for (const seg of splitByDateline(oData?.track ?? [])) {
           for (const line of makeGradientTrack(seg, trackR, color)) grp.add(line);
         }
       }
@@ -845,38 +656,21 @@ export default function GlobeCard({
       const extraCur = oData?.current;
       if (extraCur && validLatLon(extraCur.lat, extraCur.lon)) {
         const rSurface2 = R0 * 1.01;
-        const rSat2 = R0 * 1.022;
+        const rSat2 = R0 * 1.065;
         const ePos = llToXyz(Number(extraCur.lat), Number(extraCur.lon), rSat2);
-        const groundPos2 = llToXyz(Number(extraCur.lat), Number(extraCur.lon), rSurface2);
-        const eSpr = makeSatelliteSprite(R0, {
-          scale: isAnnounced ? 0.15 : (isWarm ? 0.14 : (isDead ? 0.12 : 0.15)),
-          glow: isWarm
-            ? "rgba(243,151,104,0.55)"
-            : (isAnnounced ? "rgba(90,214,255,0.45)" : (isDead ? "rgba(94,77,120,0.40)" : "rgba(148,96,184,0.45)")),
-          satName,
-          color,
-        });
-        eSpr.position.copy(ePos);
-        eSpr.userData = { satName, clickable: true };
-        if (isDead && !isWarm) eSpr.material.opacity = 0.65;
-        grp.add(eSpr);
+        const model = makeSatelliteModel(satName, ePos, R0 * (isDead ? 0.13 : 0.15), isDead);
+        satelliteModels.push(model);
+        grp.add(model);
+        if (isDead) continue;
 
-        const altKm = orbitAltKmForSat(satName);
-        const groundFootprint = R0 * footprintScaleByAlt(altKm);
-        if (!isDead || isWarm || isAnnounced) {
-          const height2 = Math.max(0.001, rSat2 - rSurface2);
-          const cone2 = makeBeamCone({
-            height: height2,
-            baseRadius: groundFootprint,
-            color,
-          });
-          cone2.material.opacity = isWarm ? 0.16 : (isAnnounced ? 0.12 : 0.14);
-          const midPos2 = ePos.clone().add(groundPos2).multiplyScalar(0.5);
-          cone2.position.copy(midPos2);
-          const dirUp2 = ePos.clone().normalize();
-          cone2.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirUp2);
-          grp.add(cone2);
-        }
+        const groundPos2 = llToXyz(Number(extraCur.lat), Number(extraCur.lon), rSurface2);
+        const groundFootprint = R0 * footprintScaleByAlt(orbitAltKmForSat(satName));
+        const height2 = rSat2 - rSurface2;
+        const cone2 = makeBeamCone({ height: height2, baseRadius: groundFootprint, color });
+        cone2.material.opacity = 0.14;
+        cone2.position.copy(ePos.clone().add(groundPos2).multiplyScalar(0.5));
+        cone2.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), ePos.clone().normalize());
+        grp.add(cone2);
 
         const blindInner = groundFootprint * 0.38;
         const { mesh: ring2 } = makeFootprintAnnulus({
@@ -887,10 +681,7 @@ export default function GlobeCard({
         ring2.position.copy(groundPos2.clone().multiplyScalar(1.002));
         const outward2 = groundPos2.clone().normalize();
         ring2.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), outward2);
-        if (isWarm) ring2.material.opacity = 0.38;
-        else if (isAnnounced) ring2.material.opacity = 0.28;
-        else if (isDead) ring2.material.opacity = 0.16;
-        else ring2.material.opacity = 0.32;
+        ring2.material.opacity = 0.32;
         grp.add(ring2);
       }
     }
@@ -909,16 +700,14 @@ export default function GlobeCard({
         -((e.clientY - rect.top) / rect.height) * 2 + 1
       );
       const raycaster = new THREE.Raycaster();
-      raycaster.params.Sprite = { threshold: 8 };
       raycaster.setFromCamera(mouse, camera);
+      const hit = raycaster.intersectObjects(satelliteModels, false)[0];
+      if (!hit) return;
 
-      const intersects = raycaster.intersectObjects(grp.children, true);
-      for (const hit of intersects) {
-        const obj = hit.object;
-        if (obj.userData?.clickable && obj.userData?.satName) {
-          onSatClickRef.current?.(obj.userData.satName);
-          return;
-        }
+      // A model on the far side must not intercept clicks through the globe.
+      const surface = raycaster.ray.intersectSphere(new THREE.Sphere(new THREE.Vector3(), R0), new THREE.Vector3());
+      if (!surface || hit.distance < surface.distanceTo(raycaster.ray.origin)) {
+        onSatClickRef.current?.(hit.object.name);
       }
     };
 
@@ -928,8 +717,17 @@ export default function GlobeCard({
     return () => {
       if (cleanupRaf) cleanupRaf();
       if (canvas) canvas.removeEventListener("click", onClick);
+      grp.traverse((object) => {
+        object.geometry?.dispose();
+        object.material?.dispose();
+      });
+      grp.clear();
+      if (beamRef.current.spot) scene.remove(beamRef.current.spot);
+      if (beamRef.current.target) scene.remove(beamRef.current.target);
+      beamRef.current.spot = null;
+      beamRef.current.target = null;
     };
-  }, [segments, current, globeReady, multiOrbitData, mapSats, fleetColorMap, sat, deadSatellites, announcedSatellites, textureTick, focusTarget]);
+  }, [segments, current, globeReady, multiOrbitData, mapSats, fleetColorMap, sat, deadSatellites, focusTarget]);
 
   // Легенда / внешний клик — плавно переносим камеру на выбранный КА
   useEffect(() => {
@@ -939,8 +737,7 @@ export default function GlobeCard({
     const oData =
       (focusTarget.name === sat ? orbit : null) ||
       multiOrbitData[focusTarget.name] ||
-      deadSatellites[focusTarget.name] ||
-      announcedSatellites[focusTarget.name];
+      deadSatellites[focusTarget.name];
     const cur = oData?.current;
     if (!cur || !validLatLon(cur.lat, cur.lon)) return;
     try {
@@ -949,7 +746,7 @@ export default function GlobeCard({
         900
       );
     } catch {}
-  }, [focusTarget, globeReady, multiOrbitData, sat, orbit, deadSatellites, announcedSatellites]);
+  }, [focusTarget, globeReady, multiOrbitData, sat, orbit, deadSatellites]);
 
   // -------------------------
   // UI sizing (вынесено в константы, чтобы проще править)

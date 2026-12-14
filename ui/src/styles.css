@@ -3863,28 +3863,11 @@ input[type="password"]:focus, input[type="text"].token-input:focus {
   border-radius: 50%;
   flex-shrink: 0;
 }
-.sat-icon-badge {
-  font-family: 'Space Mono', monospace;
-  font-weight: 700;
-  font-size: 13px;
-  letter-spacing: -0.5px;
-  min-width: 28px;
-  display: inline-block;
+.sat-model-thumbnail {
+  flex: 0 0 28px;
+  object-fit: contain;
+  vertical-align: middle;
 }
-.sat-icon-badge--sm { font-size: 12px; min-width: 24px; }
-.sat-badge-announced {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  padding: 1px 6px;
-  border-radius: 999px;
-  color: #5ad6ff;
-  border: 1px solid rgba(90, 214, 255, 0.45);
-  background: rgba(90, 214, 255, 0.1);
-}
-.sat-panel-status.announced { color: #5ad6ff; }
-
 @media (max-width: 1100px) {
   .telemetry-globe-layout,
   .telemetry-globe-layout--map {

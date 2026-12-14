@@ -12,6 +12,7 @@ import {
   useMap,
 } from "react-leaflet";
 import { DARK_TILE_PROPS } from "../mapTiles";
+import { cubeSatThumbnail } from "../data/cubeSatModel";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -26,31 +27,24 @@ L.Icon.Default.mergeOptions({
   shadowUrl:     markerShadow,
 });
 
-// ─── 🛰 Satellite DivIcon (cubesat-фото вместо emoji) ──────────
-const CUBESAT_ICON_URL = "/cubesat-icon-256.png";
-
-function makeCubesatIcon({ glow = "#724796", size = 64, dead = false, opacity = 1 } = {}) {
+function makeCubesatIcon(satellite, color, archived) {
+  const size = 58;
+  const image = document.createElement("img");
+  image.src = cubeSatThumbnail(satellite);
+  image.alt = "";
+  image.width = image.height = size;
+  image.className = "sat-cubesat-icon";
+  image.style.filter = `drop-shadow(0 0 5px ${color})`;
+  image.style.opacity = archived ? "0.78" : "1";
   return L.divIcon({
-    html: `<div class="sat-cubesat-icon" style="
-      width:${size}px;height:${size}px;line-height:1;display:flex;
-      align-items:center;justify-content:center;cursor:pointer;
-      opacity:${opacity};
-      filter:drop-shadow(0 0 8px ${glow}) drop-shadow(0 0 14px ${glow});
-    ">
-      <img src="${CUBESAT_ICON_URL}" alt="cubesat" style="
-        width:${size}px;height:${size}px;
-        object-fit:contain;display:block;pointer-events:none;
-        ${dead ? "filter: grayscale(0.5) brightness(0.7);" : ""}
-      "/>
-    </div>`,
+    html: image,
     className: "",
-    iconSize:   [size, size],
+    iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
-    popupAnchor:[0, -size / 2 - 2],
+    popupAnchor: [0, -size / 2],
   });
 }
 
-const SAT_ICON = makeCubesatIcon({ glow: "#724796", size: 60 });
 
 const POLYTECH_COORDS = {
   lat: 60.01,
@@ -156,7 +150,6 @@ function coverageMetersFor(satName) {
   // 500 km → 1900 km, 600 km → 2400 km radius
   return (1700 + (alt - 500) * 7) * 1000;
 }
-const COVERAGE_M_DEFAULT = 2_200_000;
 
 function MapSatelliteFocus({ target, data }) {
   const map = useMap();
@@ -173,7 +166,7 @@ function MapSatelliteFocus({ target, data }) {
 }
 
 // ─── Component ────────────────────────────────────────────────
-export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, multiOrbitData = {}, mapSats = new Set(), fleetColorMap = {}, deadSatellites = {}, onSatelliteClick, focusTarget }) {
+export default function MapCard({ receivedPoints, multiOrbitData = {}, mapSats = new Set(), fleetColorMap = {}, deadSatellites = {}, onSatelliteClick, focusTarget }) {
   const [showCoverage, setShowCoverage] = useState(true);
   const [nikOverlayOpen, setNikOverlayOpen] = useState(false);
 
@@ -187,51 +180,8 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
     return cleaned.filter((_, i) => i % step === 0);
   }, [receivedPoints]);
 
-  // Current satellite position
-  const current = useMemo(() => {
-    if (!orbitCurrent || !validLL(orbitCurrent.lat, orbitCurrent.lon)) return null;
-    return {
-      lat:    Number(orbitCurrent.lat),
-      lon:    Number(orbitCurrent.lon),
-      ts_utc: orbitCurrent.ts_utc,
-    };
-  }, [orbitCurrent]);
-
-  // Past (red) / Future (cyan dashed) orbit segments, split at antimeridian
-  const { pastSegs, futureSegs } = useMemo(() => {
-    const track = (orbitTrack ?? []).filter(p => validLL(p.lat, p.lon));
-    if (!track.length) return { pastSegs: [], futureSegs: [] };
-
-    // Find split index = point closest to current ts
-    const curMs = current?.ts_utc ? new Date(current.ts_utc).getTime() : null;
-    let splitIdx = track.length - 1;
-    if (curMs !== null) {
-      let minDt = Infinity;
-      track.forEach((p, i) => {
-        const dt = Math.abs(new Date(p.ts_utc).getTime() - curMs);
-        if (dt < minDt) { minDt = dt; splitIdx = i; }
-      });
-    }
-
-    const toLL = p => [Number(p.lat), Number(p.lon)];
-    return {
-      pastSegs:   splitDateline(track.slice(0, splitIdx + 1).map(toLL)),
-      futureSegs: splitDateline(track.slice(splitIdx).map(toLL)),
-    };
-  }, [orbitTrack, current]);
-
-  // Map initial center & zoom
-  const center = useMemo(() => {
-    if (current) return [current.lat, current.lon];
-    const t = orbitTrack ?? [];
-    if (t.length) {
-      const mid = t[Math.floor(t.length / 2)];
-      if (validLL(mid.lat, mid.lon)) return [Number(mid.lat), Number(mid.lon)];
-    }
-    return [20, 0];
-  }, [current, orbitTrack]);
-
-  const zoom = (current || (orbitTrack?.length ?? 0) > 0) ? 3 : 2;
+  const visibleOrbits = Object.entries(multiOrbitData).filter(([name]) => mapSats.has(name));
+  const orbitPointCount = visibleOrbits.reduce((total, [, orbit]) => total + (orbit?.track?.length ?? 0), 0);
 
   return (
     <div className="globe-card">
@@ -290,8 +240,7 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
             Coverage radius
           </label>
           <span className="card-meta">
-            {(pastSegs.reduce((s, g) => s + g.length, 0) +
-              futureSegs.reduce((s, g) => s + g.length, 0))} orbit pts
+            {orbitPointCount} orbit pts
             &nbsp;·&nbsp;{rx.length} rx pts
           </span>
         </div>
@@ -299,9 +248,8 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
 
       <div className="globe-inner" style={{ height: 540 }}>
         <MapContainer
-          key={`${center[0].toFixed(2)},${center[1].toFixed(2)}`}
-          center={center}
-          zoom={zoom}
+          center={[20, 0]}
+          zoom={2}
           style={{ width: "100%", height: "100%" }}
           zoomControl={true}
           attributionControl={false}
@@ -319,28 +267,6 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
             eventHandlers={{ click: () => setNikOverlayOpen(true) }}
           />
 
-
-          {/* Past/future только если нет флота — иначе все треки
-              рисуются градиентом из multiOrbitData (включая выбранный КА). */}
-          {Object.keys(multiOrbitData).length === 0 && pastSegs.map((seg, i) => (
-            <Polyline
-              key={`past-${i}`}
-              positions={seg}
-              pathOptions={{ color: "#da4927", weight: 2.4, opacity: 0.9 }}
-            />
-          ))}
-          {Object.keys(multiOrbitData).length === 0 && futureSegs.map((seg, i) => (
-            <Polyline
-              key={`fut-${i}`}
-              positions={seg}
-              pathOptions={{
-                color: "#f39768",
-                weight: 1.6,
-                opacity: 0.65,
-                dashArray: "7 7",
-              }}
-            />
-          ))}
 
           {/* ── Received TinyGS points ───────────────────────── */}
           {rx.map((p, idx) => (
@@ -360,7 +286,7 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
                   <div style={{ fontWeight: 700, color: "#f39768", marginBottom: 4 }}>
                     📡 TinyGS received
                   </div>
-                  <div>{new Date(p.ts_utc).toLocaleString()}</div>
+                  {p.day && <div>{p.day} UTC</div>}
                   <div>Lat {p.lat.toFixed(3)} · Lon {p.lon.toFixed(3)}</div>
                   {p.temp_c   != null && <div>Temp {p.temp_c} °C</div>}
                   {p.rssi_dbm != null && <div>RSSI {p.rssi_dbm} dBm</div>}
@@ -370,72 +296,17 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
             </CircleMarker>
           ))}
 
-          {/* ── Current satellite position ───────────────────── */}
-          {current && (
-            <>
-              {/* Coverage circle (radius depends on satellite altitude) */}
-              {showCoverage && (
-                <Circle
-                  center={[current.lat, current.lon]}
-                  radius={coverageMetersFor("Polytech_Universe-3")}
-                  pathOptions={{
-                    color:       "#724796",
-                    fillColor:   "#724796",
-                    fillOpacity: 0.07,
-                    weight:      1.5,
-                    opacity:     0.55,
-                    dashArray:   "5 10",
-                  }}
-                />
-              )}
-
-              {/* 🛰 Satellite marker */}
-              <Marker
-                position={[current.lat, current.lon]}
-                icon={SAT_ICON}
-                eventHandlers={{ click: () => onSatelliteClick?.("Polytech_Universe-3") }}
-              >
-                <Popup>
-                  <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 11 }}>
-                    <div style={{ fontWeight: 700, color: "#724796", marginBottom: 5 }}>
-                      🛰 Текущая позиция
-                    </div>
-                    <div>{new Date(current.ts_utc).toLocaleString()}</div>
-                    <div>Lat {current.lat.toFixed(3)}</div>
-                    <div>Lon {current.lon.toFixed(3)}</div>
-                    <div style={{ marginTop: 6, color: "#f39768", cursor: "pointer" }}>
-                      Нажмите для подробностей
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
-            </>
-          )}
-
-          {/* ── Other satellites from fleet ─────────────────────── */}
-          {Object.entries(multiOrbitData).map(([satName, oData]) => {
-            if (!mapSats.has(satName)) return null;
+          {visibleOrbits.map(([satName, oData]) => {
             const cur = oData?.current;
             if (!cur || !validLL(cur.lat, cur.lon)) return null;
             const isDead = !!deadSatellites?.[satName];
-            // Только официальный архив PU-1/2 — тёплое свечение.
-            const isWarm =
-              satName === "Polytech_Universe-1" ||
-              satName === "Polytech_Universe-2";
-            const color = fleetColorMap[satName] || (isWarm ? "#f39768" : "#724796");
-            const satTrack = (oData?.track ?? []).filter(p => validLL(p.lat, p.lon));
-            const trackLL = satTrack.map(p => [Number(p.lat), Number(p.lon)]);
-            const gradientSegs = (isDead && !isWarm)
-              ? []
-              : gradientTrackPolylines(trackLL, color);
+            const color = isDead ? "#f39768" : fleetColorMap[satName] || "#724796";
+            const track = (oData?.track ?? []).filter((point) => validLL(point.lat, point.lon));
+            const gradientSegs = isDead ? [] : gradientTrackPolylines(
+              track.map((point) => [Number(point.lat), Number(point.lon)]), color,
+            );
             const shortName = satName.replace("Polytech_Universe-", "PU-");
-            const deadInfo = deadSatellites?.[satName];
-            const icon = makeCubesatIcon({
-              glow: color,
-              size: 52,
-              dead: isDead && !isWarm,
-              opacity: isDead && !isWarm ? 0.7 : 1,
-            });
+            const icon = makeCubesatIcon(satName, color, isDead);
             return (
               <React.Fragment key={satName}>
                 {gradientSegs.map((seg, i) => (
@@ -451,35 +322,35 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
                     }}
                   />
                 ))}
-                {showCoverage && (
+                {showCoverage && !isDead && (
                   <Circle
                     center={[Number(cur.lat), Number(cur.lon)]}
                     radius={coverageMetersFor(satName)}
                     pathOptions={{
                       color:       color,
                       fillColor:   color,
-                      fillOpacity: isWarm ? 0.10 : 0.06,
-                      weight:      isWarm ? 1.4 : 1.2,
-                      opacity:     isWarm ? 0.55 : 0.50,
-                      dashArray:   isWarm ? "6 6" : "4 8",
+                      fillOpacity: 0.06,
+                      weight:      1.2,
+                      opacity:     0.50,
+                      dashArray:   "4 8",
                     }}
                   />
                 )}
                 <Marker
                   position={[Number(cur.lat), Number(cur.lon)]}
                   icon={icon}
+                  title={shortName}
+                  alt={shortName}
                   eventHandlers={{ click: () => onSatelliteClick?.(satName) }}
                 >
                   <Popup>
                     <div style={{ fontFamily: "'Space Mono', monospace", fontSize: 11 }}>
                       <div style={{ fontWeight: 700, color, marginBottom: 5 }}>
                         🛰 {shortName}
-                        {isDead && !isWarm && (
-                          <span style={{ color: "#da4927", fontSize: 9, marginLeft: 4 }}>INACTIVE</span>
-                        )}
+                        {isDead && " · архив"}
                       </div>
-                      {isDead && !isWarm ? (
-                        <div style={{ color: "#cbb98c" }}>Последний контакт: {deadInfo?.lastContact || "—"}</div>
+                      {isDead ? (
+                        <div style={{ color: "#cbb98c" }}>{deadSatellites[satName]?.lastContact}</div>
                       ) : (
                         <>
                           {cur.ts_utc && <div>{new Date(cur.ts_utc).toLocaleString()}</div>}
@@ -498,7 +369,7 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
           })}
 
           {/* No data placeholder */}
-          {!current && !(orbitTrack?.length) && Object.keys(multiOrbitData).length === 0 && (
+          {mapSats.size > 0 && visibleOrbits.length === 0 && (
             <div style={{
               position: "absolute", inset: 0,
               display: "flex", alignItems: "center", justifyContent: "center",

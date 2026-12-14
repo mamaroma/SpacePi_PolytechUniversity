@@ -6,6 +6,7 @@ import {
 } from "../api";
 
 import MapCard from "../components/MapCard";
+import { cubeSatThumbnail } from "../data/cubeSatModel";
 import ErrorBoundary from "../components/ErrorBoundary";
 import Hint, { GuideBanner } from "../components/Hint";
 
@@ -85,8 +86,7 @@ function genFakeRows(satName, lastContactLabel, count = 60) {
   return rows;
 }
 
-/* Только официально завершившие миссию аппараты.
-   PU-6 — действующий. Планируемые: PU-7, CSTP-5.2, CSTP-5.3. */
+/* Архивные отметки аппаратов, завершивших миссию. */
 const DEAD_SATELLITES = {
   "Polytech_Universe-1": {
     current: { lat: 52.3, lon: 87.6, ts_utc: "2024-01-20T12:00:00Z" },
@@ -139,52 +139,23 @@ function makeKeplerianGroundTrack({
   return {
     current: track[track.length - 1],
     track,
-    lastContact: "синтетическая орбита · TLE ожидается",
-    announced: true,
-    form: null,
   };
 }
 
-/** Анонсированные КА — ещё нет публичных TLE, но показываем на карте. */
-function makeAnnouncedOrbit(raanDeg, inclinationDeg = 97.4, altitudeKm = 545) {
-  return makeKeplerianGroundTrack({
-    inclinationDeg,
-    altitudeKm,
-    raanDeg,
-    minutes: 200,
-    stepSec: 40,
-  });
+const MAP_SELECTION_KEY = "mapSats_v3";
+
+const FALLBACK_FLEET = [
+  { name: "Polytech_Universe-1", active: false, color: "#a685bd" },
+  { name: "Polytech_Universe-2", active: false, color: "#8c7d91" },
+  { name: "Polytech_Universe-3", active: true, color: "#c084fc" },
+  { name: "Polytech_Universe-4", active: true, color: "#38bdf8" },
+  { name: "Polytech_Universe-5", active: true, color: "#a3e635" },
+  { name: "Polytech_Universe-6", active: true, color: "#f97316" },
+];
+
+function SatelliteThumbnail({ name }) {
+  return <img className="sat-model-thumbnail" src={cubeSatThumbnail(name)} alt="" width={28} height={28} />;
 }
-
-const ANNOUNCED_SATELLITES = {
-  "Polytech_Universe-7": {
-    ...makeAnnouncedOrbit(40, 97.5, 625),
-    form: "6U",
-    note: "Межспутниковая оптическая связь с Twin-S · ССО 600–650 км",
-  },
-  "CSTP-5.2": {
-    ...makeAnnouncedOrbit(110, 97.4, 625),
-    form: "3U",
-    note: "Широкополосный ЭМИ 100 МГц–18 ГГц · ССО 600–650 км",
-  },
-  "CSTP-5.3": {
-    ...makeAnnouncedOrbit(220, 97.4, 625),
-    form: "3U",
-    note: "Парный к CSTP-5.2 · ЭМИ-мониторинг · ССО 600–650 км",
-  },
-};
-
-const SAT_ICON_META = {
-  "Polytech_Universe-1": { shape: "◆", label: "1" },
-  "Polytech_Universe-2": { shape: "■", label: "2" },
-  "Polytech_Universe-3": { shape: "⬡", label: "3" },
-  "Polytech_Universe-4": { shape: "●", label: "4" },
-  "Polytech_Universe-5": { shape: "▲", label: "5" },
-  "Polytech_Universe-6": { shape: "◆", label: "6" },
-  "Polytech_Universe-7": { shape: "⬡", label: "7" },
-  "CSTP-5.2":            { shape: "■", label: "5.2" },
-  "CSTP-5.3":            { shape: "●", label: "5.3" },
-};
 
 // Кэшируем, чтобы не пересчитывать на каждый ререндер
 const FAKE_TELEMETRY_CACHE = Object.fromEntries(
@@ -242,13 +213,12 @@ function MiniSparkline({ data, dataKey, color, height = 40, width = "100%" }) {
   );
 }
 
-function SatInfoPanel({ satName, latest, packetCount, chartData, isDead, deadInfo, isAnnounced, announcedInfo, onClose }) {
+function SatInfoPanel({ satName, latest, packetCount, chartData, isDead, deadInfo, onClose }) {
   const short = satName.replace("Polytech_Universe-", "PU-");
   const isWarm =
     satName === "Polytech_Universe-1" ||
     satName === "Polytech_Universe-2";
   const showDeadLabel = isDead && !isWarm;
-  const icon = SAT_ICON_META[satName] || { shape: "●", label: "?" };
 
   const seriesTemp = useMemo(() => dailyMinAvgMax(chartData, "temp_c"), [chartData]);
   const seriesBat = useMemo(() => dailyMinAvgMax(chartData, "battery_capacity_pct"), [chartData]);
@@ -259,17 +229,13 @@ function SatInfoPanel({ satName, latest, packetCount, chartData, isDead, deadInf
       <div className="sat-panel-header">
         <div>
           <div className="sat-panel-name">
-            <span className="sat-icon-badge" aria-hidden="true">{icon.shape}{icon.label}</span>
+            <SatelliteThumbnail name={satName} />
             {" "}{short}
           </div>
-          <div className={`sat-panel-status ${showDeadLabel ? "dead" : isAnnounced ? "announced" : "live"}`}>
+          <div className={`sat-panel-status ${isDead ? "dead" : "live"}`}>
             {showDeadLabel
               ? `⚫ INACTIVE · посл. контакт ${deadInfo?.lastContact || "—"}`
-              : isAnnounced
-                ? `🔵 ПЛАНИРУЕТСЯ${announcedInfo?.form ? ` · ${announcedInfo.form}` : ""}`
-                : isWarm
-                  ? "🟠 АРХИВ · данные последнего пролёта"
-                  : "🟢 ACTIVE"}
+              : isWarm ? "🟠 АРХИВ · данные последнего пролёта" : "🟢 ACTIVE"}
           </div>
         </div>
         <button className="sat-panel-close" onClick={onClose}>×</button>
@@ -289,24 +255,6 @@ function SatInfoPanel({ satName, latest, packetCount, chartData, isDead, deadInf
           Аппарат вне сети. Ниже — <strong style={{ color: "var(--orange)" }}>последний
           снимок</strong> телеметрии перед потерей связи (архив, замороженные
           данные).
-        </div>
-      )}
-
-      {isAnnounced && (
-        <div style={{
-          background: "rgba(34,211,238,0.08)",
-          border: "1px dashed #22d3ee88",
-          borderRadius: 10,
-          padding: "8px 10px",
-          marginBottom: 12,
-          fontSize: 11,
-          color: "var(--text-dim)",
-          lineHeight: 1.45,
-        }}>
-          Планируемый КА — публичных TLE и телеметрии пока нет.
-          {announcedInfo?.note ? (
-            <> Орбита на карте синтетическая. <strong style={{ color: "#22d3ee" }}>{announcedInfo.note}</strong></>
-          ) : null}
         </div>
       )}
 
@@ -416,40 +364,29 @@ export default function SatellitesPage() {
   const sat = dataSat;
 
   useEffect(() => {
-    fetchFleet()
-      .then((list) => {
-        setFleet(list);
-        // Полный флот по умолчанию (вкл. анонсы). Ключ v3 сбрасывает старый выбор.
-        let initial = new Set(list.map((s) => s.name));
-        try {
-          const raw = localStorage.getItem("mapSats_v3");
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length) {
-              const known = new Set(list.map((s) => s.name));
-              initial = new Set(parsed.filter((n) => known.has(n)));
-              for (const s of list) {
-                if (s.announced) initial.add(s.name);
-              }
-            }
-          }
-        } catch {}
-        setMapSats(initial);
-        if (list.length && !list.find((s) => s.name === dataSat)) {
-          const first = list.find((s) => s.active) || list[0];
-          setDataSat(first.name);
+    let alive = true;
+    const initFleet = (list) => {
+      if (!alive) return;
+      const visible = list.filter((item) => !item.announced && (item.active || DEAD_SATELLITES[item.name]));
+      setFleet(visible);
+
+      const names = new Set(visible.map((item) => item.name));
+      let selection = names;
+      try {
+        const saved = JSON.parse(localStorage.getItem(MAP_SELECTION_KEY));
+        if (Array.isArray(saved)) {
+          const known = saved.filter((name) => names.has(name));
+          if (known.length || !saved.length) selection = new Set(known);
         }
-      })
-      .catch(() => {
-        const fallback = [
-          { name: "Polytech_Universe-3", active: true, color: "#c084fc" },
-          { name: "Polytech_Universe-4", active: true, color: "#38bdf8" },
-          { name: "Polytech_Universe-5", active: true, color: "#a3e635" },
-          { name: "Polytech_Universe-6", active: true, color: "#f97316" },
-        ];
-        setFleet(fallback);
-        setMapSats(new Set(fallback.map((s) => s.name)));
+      } catch {}
+      setMapSats(selection);
+      setDataSat((previous) => {
+        if (visible.some((item) => item.active && item.name === previous)) return previous;
+        return visible.find((item) => item.active)?.name ?? previous;
       });
+    };
+    fetchFleet().then(initFleet).catch(() => initFleet(FALLBACK_FLEET));
+    return () => { alive = false; };
   }, []);
 
   const toggleMapSat = useCallback((name) => {
@@ -457,14 +394,14 @@ export default function SatellitesPage() {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
       else next.add(name);
-      try { localStorage.setItem("mapSats_v3", JSON.stringify([...next])); } catch {}
       return next;
     });
   }, []);
 
   useEffect(() => {
-    try { localStorage.setItem("mapSats_v3", JSON.stringify([...mapSats])); } catch {}
-  }, [mapSats]);
+    if (!fleet.length) return;
+    try { localStorage.setItem(MAP_SELECTION_KEY, JSON.stringify([...mapSats])); } catch {}
+  }, [fleet, mapSats]);
 
   const fleetColorMap = useMemo(() => {
     const m = {};
@@ -546,10 +483,6 @@ export default function SatellitesPage() {
       setOrbitDataMap((prev) => ({ ...prev, [satName]: DEAD_SATELLITES[satName] }));
       return;
     }
-    if (ANNOUNCED_SATELLITES[satName]) {
-      setOrbitDataMap((prev) => ({ ...prev, [satName]: ANNOUNCED_SATELLITES[satName] }));
-      return;
-    }
     try {
       const data = await fetchOrbitTrack({ sat: satName, at: atDate, minutes, step_sec: stepSec, signal });
       if (signal.aborted) return;
@@ -569,7 +502,7 @@ export default function SatellitesPage() {
         });
         setOrbitDataMap((prev) => ({
           ...prev,
-          [satName]: { ...fallback, announced: false, lastContact: "fallback · нет TLE" },
+          [satName]: { ...fallback, lastContact: "fallback · нет TLE" },
         }));
       }
       setOrbitErrMap((prev) => ({ ...prev, [satName]: String(e?.message ?? e) }));
@@ -601,7 +534,7 @@ export default function SatellitesPage() {
 
   const handleSatelliteClick = useCallback((satName) => {
     setSelectedSat(satName);
-    if (!DEAD_SATELLITES[satName] && !ANNOUNCED_SATELLITES[satName]) {
+    if (!DEAD_SATELLITES[satName]) {
       setDataSat(satName);
     }
     const short = String(satName || "").replace("Polytech_Universe-", "PU-");
@@ -617,13 +550,11 @@ export default function SatellitesPage() {
       if (prev.has(satName)) return prev;
       const next = new Set(prev);
       next.add(satName);
-      try { localStorage.setItem("mapSats_v3", JSON.stringify([...next])); } catch {}
       return next;
     });
   }, [handleSatelliteClick]);
 
   const isDeadSelected = selectedSat ? !!DEAD_SATELLITES[selectedSat] : false;
-  const isAnnouncedSelected = selectedSat ? !!ANNOUNCED_SATELLITES[selectedSat] : false;
   const archivedRows = isDeadSelected ? FAKE_TELEMETRY_CACHE[selectedSat] ?? [] : null;
   const panelLatest = archivedRows
     ? archivedRows[archivedRows.length - 1]
@@ -639,6 +570,7 @@ export default function SatellitesPage() {
     lon: toNum(row.tle_lon),
   })), [archivedRows, buckets]);
   const receivedPoints = useMemo(() => (buckets ?? []).map((row) => ({
+    day: row.day,
     lat: toNum(row.tle_lat),
     lon: toNum(row.tle_lon),
   })), [buckets]);
@@ -651,11 +583,9 @@ export default function SatellitesPage() {
 
   const isDead = isDeadSelected;
   const deadInfo = selectedSat ? DEAD_SATELLITES[selectedSat] : null;
-  const announcedInfo = selectedSat ? ANNOUNCED_SATELLITES[selectedSat] : null;
 
   const activeFleet = fleet.filter((s) => s.active);
-  const announcedFleet = fleet.filter((s) => s.announced);
-  const archiveFleet = fleet.filter((s) => !s.active && !s.announced);
+  const archiveFleet = fleet.filter((s) => !s.active);
 
   return (
     <div className="app-body telemetry-page">
@@ -670,23 +600,21 @@ export default function SatellitesPage() {
         <div className="ctrl-row">
           <div className="ctrl-group" style={{ position: "relative" }} ref={mapDropdownRef}>
             <span className="ctrl-label">Спутники</span>
-            <Hint text="Выберите, чьи орбиты показывать. По умолчанию — весь флот." />
+            <Hint text="Выберите, чьи орбиты показывать. По умолчанию — действующие аппараты и архив." />
             <button className="btn btn-sm" onClick={() => setMapDropdownOpen((v) => !v)} style={{ minWidth: 120, textAlign: "left" }}>
               {mapSats.size} из {fleet.length} ▾
             </button>
             {mapDropdownOpen && (
               <div className="sat-dropdown">
                 {fleet.map((s) => {
-                  const icon = SAT_ICON_META[s.name] || { shape: "●", label: "?" };
                   return (
                     <label key={s.name} className="sat-dropdown-item">
                       <input type="checkbox" checked={mapSats.has(s.name)} onChange={() => toggleMapSat(s.name)} style={{ accentColor: s.color }} />
-                      <span className="sat-icon-badge sat-icon-badge--sm" style={{ color: s.color }}>{icon.shape}{icon.label}</span>
-                      <span style={{ opacity: s.active || s.announced ? 1 : 0.75 }}>
+                      <SatelliteThumbnail name={s.name} />
+                      <span style={{ opacity: s.active ? 1 : 0.75 }}>
                         {s.name.replace("Polytech_Universe-", "PU-")}
                       </span>
-                      {s.announced && <span className="sat-badge-announced">план</span>}
-                      {!s.active && !s.announced && (
+                      {!s.active && (
                         <span className="sat-badge-dead">архив</span>
                       )}
                     </label>
@@ -695,7 +623,7 @@ export default function SatellitesPage() {
                 <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
                   <button type="button" className="btn btn-sm" onClick={() => setMapSats(new Set(fleet.map((s) => s.name)))}>Все</button>
                   <button type="button" className="btn btn-sm" onClick={() => setMapSats(new Set())}>Нет</button>
-                  <button type="button" className="btn btn-sm" onClick={() => setMapSats(new Set(fleet.filter((s) => s.active || s.announced).map((s) => s.name)))}>Активные+план</button>
+                  <button type="button" className="btn btn-sm" onClick={() => setMapSats(new Set(activeFleet.map((s) => s.name)))}>На орбите</button>
                 </div>
               </div>
             )}
@@ -756,7 +684,6 @@ export default function SatellitesPage() {
             <div className="telemetry-legend-group">
               <div className="telemetry-legend-label">На орбите</div>
               {activeFleet.map((s) => {
-                const icon = SAT_ICON_META[s.name] || { shape: "●", label: "?" };
                 const short = s.name.replace("Polytech_Universe-", "PU-");
                 return (
                   <button
@@ -765,7 +692,7 @@ export default function SatellitesPage() {
                     className={`telemetry-legend-item${selectedSat === s.name ? " is-selected" : ""}${mapSats.has(s.name) ? "" : " is-off"}`}
                     onClick={() => focusOnSat(s.name)}
                   >
-                    <span className="sat-icon-badge" style={{ color: s.color }}>{icon.shape}{icon.label}</span>
+                    <SatelliteThumbnail name={s.name} />
                     <span className="telemetry-legend-name">{short}</span>
                     <span className="telemetry-legend-dot" style={{ background: s.color }} />
                   </button>
@@ -773,34 +700,10 @@ export default function SatellitesPage() {
               })}
             </div>
 
-            {announcedFleet.length > 0 && (
-              <div className="telemetry-legend-group">
-                <div className="telemetry-legend-label">Планируемые</div>
-                {announcedFleet.map((s) => {
-                  const icon = SAT_ICON_META[s.name] || { shape: "●", label: "?" };
-                  const short = s.name.replace("Polytech_Universe-", "PU-");
-                  const form = ANNOUNCED_SATELLITES[s.name]?.form;
-                  return (
-                    <button
-                      key={s.name}
-                      type="button"
-                      className={`telemetry-legend-item${selectedSat === s.name ? " is-selected" : ""}${mapSats.has(s.name) ? "" : " is-off"}`}
-                      onClick={() => focusOnSat(s.name)}
-                    >
-                      <span className="sat-icon-badge" style={{ color: s.color }}>{icon.shape}{icon.label}</span>
-                      <span className="telemetry-legend-name">{short}{form ? ` · ${form}` : ""}</span>
-                      <span className="telemetry-legend-dot" style={{ background: s.color }} />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
             {archiveFleet.length > 0 && (
               <div className="telemetry-legend-group">
                 <div className="telemetry-legend-label">Архив</div>
                 {archiveFleet.map((s) => {
-                  const icon = SAT_ICON_META[s.name] || { shape: "●", label: "?" };
                   const short = s.name.replace("Polytech_Universe-", "PU-");
                   return (
                     <button
@@ -809,7 +712,7 @@ export default function SatellitesPage() {
                       className={`telemetry-legend-item${selectedSat === s.name ? " is-selected" : ""}${mapSats.has(s.name) ? "" : " is-off"}`}
                       onClick={() => focusOnSat(s.name)}
                     >
-                      <span className="sat-icon-badge" style={{ color: s.color }}>{icon.shape}{icon.label}</span>
+                      <SatelliteThumbnail name={s.name} />
                       <span className="telemetry-legend-name">{short}</span>
                       <span className="telemetry-legend-dot" style={{ background: s.color }} />
                     </button>
@@ -832,7 +735,6 @@ export default function SatellitesPage() {
                     mapSats={mapSats}
                     fleetColorMap={fleetColorMap}
                     deadSatellites={DEAD_SATELLITES}
-                    announcedSatellites={ANNOUNCED_SATELLITES}
                     onSatelliteClick={handleSatelliteClick}
                     focusTarget={focusTarget}
                   />
@@ -841,8 +743,6 @@ export default function SatellitesPage() {
             ) : (
               <MapCard
                 receivedPoints={mapSats.has(sat) ? receivedPoints : []}
-                orbitTrack={mapSats.has(sat) ? (orbitDataMap[sat]?.track ?? []) : []}
-                orbitCurrent={mapSats.has(sat) ? (orbitDataMap[sat]?.current ?? null) : null}
                 multiOrbitData={orbitDataMap}
                 mapSats={mapSats}
                 fleetColorMap={fleetColorMap}
@@ -865,14 +765,8 @@ export default function SatellitesPage() {
             <div className="telemetry-side-title" style={{ marginTop: 14 }}>Проект</div>
             <p>
               Серия <b>Polytech Universe</b> (Space-π / ИЭиТ СПбПУ): мониторинг ЭМИ,
-              AIS и образовательные смены. Планируемые КА — на карте до публикации TLE.
+              AIS и образовательные смены. PU-1 и PU-2 показаны архивными отметками.
             </p>
-            <ul className="telemetry-side-list">
-              <li><span style={{ color: "#f97316" }}>◆6</span> PU-6 — активный 16U</li>
-              <li><span style={{ color: "#22d3ee" }}>⬡7</span> PU-7 — план · 6U · оптика</li>
-              <li><span style={{ color: "#fbbf24" }}>■5.2</span> CSTP-5.2 — план · ЭМИ</li>
-              <li><span style={{ color: "#4ade80" }}>●5.3</span> CSTP-5.3 — план · ЭМИ</li>
-            </ul>
           </aside>
         </div>
 
@@ -884,8 +778,6 @@ export default function SatellitesPage() {
             chartData={panelChart}
             isDead={isDead}
             deadInfo={deadInfo}
-            isAnnounced={isAnnouncedSelected}
-            announcedInfo={announcedInfo}
             onClose={() => setSelectedSat(null)}
           />
         )}
