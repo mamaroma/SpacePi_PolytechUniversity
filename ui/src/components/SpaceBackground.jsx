@@ -17,6 +17,7 @@ export default function SpaceBackground() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
     const STAR_COUNT   = 340;
     const NEBULA_COUNT = 5;
@@ -69,10 +70,11 @@ export default function SpaceBackground() {
     const stars = Array.from({ length: STAR_COUNT }, mkStar);
 
     /* ── Frame ──────────────────────────────────────────────────────── */
-    let last = 0;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let last = -Infinity;
 
     const draw = (now) => {
-      rafId = requestAnimationFrame(draw);
+      if (!reducedMotion) rafId = requestAnimationFrame(draw);
       if (now - last < 33) return;
       last = now;
 
@@ -85,7 +87,7 @@ export default function SpaceBackground() {
       /* Nebulae */
       const scrollFrac = scrollY / (document.body.scrollHeight || 1);
       nebulae.forEach(n => {
-        const pulse = 1 + 0.04 * Math.sin(n.phase + frame * 0.008);
+        const pulse = 1 + 0.04 * Math.sin(n.phase + now * 0.00024);
         const cx = n.x * W;
         const cy = (n.y + scrollFrac * 0.25 * (1 - n.r)) * H;
         const rad = Math.min(W, H) * n.r * pulse;
@@ -140,7 +142,7 @@ export default function SpaceBackground() {
       });
     };
 
-    requestAnimationFrame(draw);
+    rafId = requestAnimationFrame(draw);
 
     return () => {
       cancelAnimationFrame(rafId);

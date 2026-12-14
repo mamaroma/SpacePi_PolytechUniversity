@@ -1,15 +1,15 @@
-import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef, lazy, Suspense } from "react";
 import {
   fetchFleet,
-  fetchTelemetry,
-  isoDaysAgo,
+  fetchTelemetryDashboard,
   fetchOrbitTrack,
 } from "../api";
 
 import MapCard from "../components/MapCard";
-import GlobeCard from "../components/GlobeCard";
 import ErrorBoundary from "../components/ErrorBoundary";
 import Hint, { GuideBanner } from "../components/Hint";
+
+const GlobeCard = lazy(() => import("../components/GlobeCard"));
 
 /* ── Inactive satellites (no TLE / no telemetry) ─────
    У них нет «живых» TLE/телеметрии, но карточки и спарклайны мы рисуем —
@@ -242,9 +242,8 @@ function MiniSparkline({ data, dataKey, color, height = 40, width = "100%" }) {
   );
 }
 
-function SatInfoPanel({ satName, rows, chartData, isDead, deadInfo, isAnnounced, announcedInfo, onClose }) {
+function SatInfoPanel({ satName, latest, packetCount, chartData, isDead, deadInfo, isAnnounced, announcedInfo, onClose }) {
   const short = satName.replace("Polytech_Universe-", "PU-");
-  const latest = rows.length ? rows[rows.length - 1] : null;
   const isWarm =
     satName === "Polytech_Universe-1" ||
     satName === "Polytech_Universe-2";
@@ -381,7 +380,7 @@ function SatInfoPanel({ satName, rows, chartData, isDead, deadInfo, isAnnounced,
       </div>
 
       <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 8 }}>
-        {rows.length} пакетов {(isDead || isWarm) ? "в архиве" : "загружено"}
+        {packetCount} пакетов {(isDead || isWarm) ? "в архиве" : "загружено"}
       </div>
     </div>
   );
@@ -389,7 +388,7 @@ function SatInfoPanel({ satName, rows, chartData, isDead, deadInfo, isAnnounced,
 
 export default function SatellitesPage() {
   const autoRefreshSec =
-    Number(import.meta.env.VITE_AUTO_REFRESH_SECONDS ?? "60") || 60;
+    Number(import.meta.env.VITE_AUTO_REFRESH_SECONDS ?? "60");
 
   const [fleet, setFleet] = useState([]);
   const [mapSats, setMapSats] = useState(new Set());
@@ -398,21 +397,22 @@ export default function SatellitesPage() {
   const [selectedSat, setSelectedSat] = useState(null);
   const [focusTarget, setFocusTarget] = useState(null);
 
-  const [rangeDays, setRangeDays] = useState(365);
-  const [{ from, to }, setRange] = useState(isoDaysAgo(365));
-  const [viewMode, setViewMode] = useState("globe");
+  const [viewMode, setViewMode] = useState("map");
   const [orbitMinutes, setOrbitMinutes] = useState(180);
   const [orbitStepSec, setOrbitStepSec] = useState(20);
-  const [at, setAt] = useState(new Date());
+  const [at, setAt] = useState(() => new Date());
+  const [liveOrbit, setLiveOrbit] = useState(true);
 
-  const [rows, setRows] = useState([]);
+  const [dashboard, setDashboard] = useState(null);
   const [orbitDataMap, setOrbitDataMap] = useState({});
 
   const [loading, setLoading] = useState(false);
   const [orbitLoading, setOrbitLoading] = useState(false);
   const [err, setErr] = useState("");
 
-  const connStatus = err ? "err" : loading ? "loading" : rows.length > 0 ? "live" : "idle";
+  const buckets = dashboard?.sat === dataSat ? dashboard.buckets : null;
+  const packetCount = useMemo(() => buckets?.reduce((total, bucket) => total + bucket.packet_count, 0) ?? 0, [buckets]);
+  const connStatus = err ? "err" : loading ? "loading" : packetCount > 0 ? "live" : "idle";
   const sat = dataSat;
 
   useEffect(() => {
@@ -484,24 +484,64 @@ export default function SatellitesPage() {
     return () => document.removeEventListener("mousedown", handler);
   }, [mapDropdownOpen]);
 
-  useEffect(() => { setRange(isoDaysAgo(rangeDays)); }, [rangeDays]);
-
-  const loadTelemetry = useCallback(async (satName, fromDate, toDate) => {
+  useEffect(() => {
+    const controller = new AbortController();
+    let cursor = null;
+    let lastSnapshot = 0;
+    let timer;
     setLoading(true);
     setErr("");
-    try {
-      const data = await fetchTelemetry({ sat: satName, from: fromDate, to: toDate });
-      setRows(data);
-    } catch (e) {
-      setErr(String(e?.message ?? e));
-    } finally {
-      setLoading(false);
+
+    async function refresh() {
+      const now = Date.now();
+      // Reconcile delayed commits and corrections periodically.
+      const full = cursor === null || now - lastSnapshot >= 30 * 60_000;
+      try {
+        const data = await fetchTelemetryDashboard({
+          sat, afterId: full ? null : cursor, signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        cursor = data.cursor;
+        if (full) lastSnapshot = now;
+        setErr("");
+        setDashboard((previous) => {
+          const retained = full ? [] : previous.buckets;
+          const byDay = new Map(retained
+            .filter((bucket) => bucket.day >= data.start_day)
+            .map((bucket) => [bucket.day, bucket]));
+          for (const bucket of data.buckets) byDay.set(bucket.day, bucket);
+          const latest = full ? data.latest : data.latest ?? previous.latest;
+          return {
+            sat,
+            buckets: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+            latest: latest?.ts_utc.slice(0, 10) >= data.start_day ? latest : null,
+          };
+        });
+      } catch (error) {
+        if (!controller.signal.aborted) setErr(error.message);
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          if (autoRefreshSec > 0) timer = setTimeout(poll, autoRefreshSec * 1000);
+        }
+      }
     }
-  }, []);
+
+    function poll() {
+      if (document.hidden) timer = setTimeout(poll, autoRefreshSec * 1000);
+      else refresh();
+    }
+
+    refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [sat, autoRefreshSec]);
 
   const [orbitErrMap, setOrbitErrMap] = useState({});
 
-  const loadSingleOrbit = useCallback(async (satName, atDate, minutes, stepSec) => {
+  const loadSingleOrbit = useCallback(async (satName, atDate, minutes, stepSec, signal) => {
     if (DEAD_SATELLITES[satName]) {
       setOrbitDataMap((prev) => ({ ...prev, [satName]: DEAD_SATELLITES[satName] }));
       return;
@@ -511,10 +551,12 @@ export default function SatellitesPage() {
       return;
     }
     try {
-      const data = await fetchOrbitTrack({ sat: satName, at: atDate, minutes, step_sec: stepSec });
+      const data = await fetchOrbitTrack({ sat: satName, at: atDate, minutes, step_sec: stepSec, signal });
+      if (signal.aborted) return;
       setOrbitDataMap((prev) => ({ ...prev, [satName]: data }));
       setOrbitErrMap((prev) => ({ ...prev, [satName]: null }));
     } catch (e) {
+      if (signal.aborted) return;
       // Если TLE ещё нет (часто для свежего PU-6) — мягкий синтетический трек,
       // чтобы КА не «пропадал» с карты.
       if (satName === "Polytech_Universe-6") {
@@ -534,32 +576,28 @@ export default function SatellitesPage() {
     }
   }, []);
 
-  const loadAllOrbits = useCallback(async (sats, atDate, minutes, stepSec) => {
+  useEffect(() => {
+    if (mapSats.size === 0) {
+      setOrbitLoading(false);
+      return;
+    }
+    const controller = new AbortController();
     setOrbitLoading(true);
-    await Promise.allSettled(
-      [...sats].map((s) => loadSingleOrbit(s, atDate, minutes, stepSec))
-    );
-    setOrbitLoading(false);
-  }, [loadSingleOrbit]);
-
-  useEffect(() => { loadTelemetry(sat, from, to); }, [sat, from, to, loadTelemetry]);
-
-  useEffect(() => {
-    if (mapSats.size === 0) return;
-    loadAllOrbits(mapSats, at, orbitMinutes, orbitStepSec);
-  }, [mapSats, at, orbitMinutes, orbitStepSec, loadAllOrbits]);
+    Promise.allSettled([...mapSats].map((name) =>
+      loadSingleOrbit(name, at, orbitMinutes, orbitStepSec, controller.signal)
+    )).then(() => {
+      if (!controller.signal.aborted) setOrbitLoading(false);
+    });
+    return () => controller.abort();
+  }, [mapSats, at, orbitMinutes, orbitStepSec, loadSingleOrbit]);
 
   useEffect(() => {
-    if (!sat || autoRefreshSec <= 0) return undefined;
+    if (!liveOrbit || autoRefreshSec <= 0) return;
     const id = setInterval(() => {
-      const newTo = new Date();
-      const newFrom = new Date(newTo.getTime() - rangeDays * 24 * 3600 * 1000);
-      setRange({ from: newFrom, to: newTo });
-      loadTelemetry(sat, newFrom, newTo);
-      loadAllOrbits(mapSats, newTo, orbitMinutes, orbitStepSec);
+      if (!document.hidden) setAt(new Date());
     }, autoRefreshSec * 1000);
     return () => clearInterval(id);
-  }, [sat, mapSats, rangeDays, orbitMinutes, orbitStepSec, autoRefreshSec, loadTelemetry, loadAllOrbits]);
+  }, [liveOrbit, autoRefreshSec]);
 
   const handleSatelliteClick = useCallback((satName) => {
     setSelectedSat(satName);
@@ -586,30 +624,25 @@ export default function SatellitesPage() {
 
   const isDeadSelected = selectedSat ? !!DEAD_SATELLITES[selectedSat] : false;
   const isAnnouncedSelected = selectedSat ? !!ANNOUNCED_SATELLITES[selectedSat] : false;
-  const panelRows = useMemo(() => {
-    if (isDeadSelected) return FAKE_TELEMETRY_CACHE[selectedSat] ?? [];
-    if (isAnnouncedSelected) return [];
-    return rows;
-  }, [isDeadSelected, isAnnouncedSelected, selectedSat, rows]);
+  const archivedRows = isDeadSelected ? FAKE_TELEMETRY_CACHE[selectedSat] ?? [] : null;
+  const panelLatest = archivedRows
+    ? archivedRows[archivedRows.length - 1]
+    : (selectedSat === sat && buckets ? dashboard.latest : null);
+  const panelCount = archivedRows?.length ?? (selectedSat === sat ? packetCount : 0);
 
-  const chartData = useMemo(() => panelRows.map((r) => {
-    const ts = new Date(r.ts_utc);
-    return {
-      ts_ms: ts.getTime(),
-      temp_c: toNum(r.temp_c),
-      vbus_mv: toNum(r.vbus_mv),
-      ibus_ma: toNum(r.ibus_ma),
-      battery_capacity_pct: toNum(r.battery_capacity_pct),
-      solar_voltage_mv: toNum(r.solar_voltage_mv),
-      solar_total_mw: toNum(r.solar_total_mw),
-      rssi_dbm: toNum(r.rssi_dbm),
-      snr_db: toNum(r.snr_db),
-      uptime_sec: toNum(r.uptime_sec),
-      reset_count: toNum(r.reset_count),
-      lat: toNum(r.tle_lat),
-      lon: toNum(r.tle_lon),
-    };
-  }), [panelRows]);
+  const chartData = useMemo(() => (archivedRows ?? buckets ?? []).map((row) => ({
+    ts_ms: Date.parse(row.ts_utc ?? row.day + "T00:00:00Z"),
+    temp_c: toNum(row.temp_c),
+    battery_capacity_pct: toNum(row.battery_capacity_pct),
+    solar_total_mw: toNum(row.solar_total_mw),
+    lat: toNum(row.tle_lat),
+    lon: toNum(row.tle_lon),
+  })), [archivedRows, buckets]);
+  const receivedPoints = useMemo(() => (buckets ?? []).map((row) => ({
+    lat: toNum(row.tle_lat),
+    lon: toNum(row.tle_lon),
+  })), [buckets]);
+  const panelChart = selectedSat !== sat && !archivedRows ? [] : chartData;
 
   const datetimeLocalValue = useMemo(() => {
     const local = new Date(at.getTime() - at.getTimezoneOffset() * 60000);
@@ -684,8 +717,14 @@ export default function SatellitesPage() {
           <div className="ctrl-group">
             <span className="ctrl-label">Время</span>
             <Hint text="Момент расчёта орбиты." />
-            <input type="datetime-local" value={datetimeLocalValue} onChange={(e) => setAt(new Date(e.target.value))} />
-            <button className="btn btn-sm" onClick={() => setAt(new Date())}>Сейчас</button>
+            <input type="datetime-local" value={datetimeLocalValue} onChange={(e) => {
+              const date = new Date(e.target.value);
+              if (Number.isFinite(date.getTime())) {
+                setLiveOrbit(false);
+                setAt(date);
+              }
+            }} />
+            <button className="btn btn-sm" onClick={() => { setLiveOrbit(true); setAt(new Date()); }}>Сейчас</button>
           </div>
 
           <div className="ctrl-group">
@@ -702,7 +741,7 @@ export default function SatellitesPage() {
 
           <div className="header-info">
             <span className={`status-dot ${connStatus}`} />
-            {loading ? "Загрузка…" : err ? "Ошибка" : rows.length > 0 ? `${rows.length} пакетов` : "Нет данных"}
+            {loading ? "Загрузка…" : err ? "Ошибка" : packetCount > 0 ? `${packetCount} пакетов` : "Нет данных"}
             {orbitLoading ? " · орбиты…" : ""}
           </div>
         </div>
@@ -783,25 +822,25 @@ export default function SatellitesPage() {
           <div className="telemetry-globe-main">
             {viewMode === "globe" ? (
               <ErrorBoundary>
-                <GlobeCard
-                  sat={sat}
-                  atIso={at.toISOString()}
-                  minutes={orbitMinutes}
-                  stepSec={orbitStepSec}
-                  receivedPoints={mapSats.has(sat) ? chartData : []}
-                  orbitData={mapSats.has(sat) ? (orbitDataMap[sat] ?? null) : null}
-                  multiOrbitData={orbitDataMap}
-                  mapSats={mapSats}
-                  fleetColorMap={fleetColorMap}
-                  deadSatellites={DEAD_SATELLITES}
-                  announcedSatellites={ANNOUNCED_SATELLITES}
-                  onSatelliteClick={handleSatelliteClick}
-                  focusTarget={focusTarget}
-                />
+                <Suspense fallback={<div className="card" role="status">Загрузка 3D-глобуса…</div>}>
+                  <GlobeCard
+                    sat={sat}
+                    orbitError={orbitErrMap[sat]}
+                    receivedPoints={mapSats.has(sat) ? receivedPoints : []}
+                    orbitData={mapSats.has(sat) ? (orbitDataMap[sat] ?? null) : null}
+                    multiOrbitData={orbitDataMap}
+                    mapSats={mapSats}
+                    fleetColorMap={fleetColorMap}
+                    deadSatellites={DEAD_SATELLITES}
+                    announcedSatellites={ANNOUNCED_SATELLITES}
+                    onSatelliteClick={handleSatelliteClick}
+                    focusTarget={focusTarget}
+                  />
+                </Suspense>
               </ErrorBoundary>
             ) : (
               <MapCard
-                receivedPoints={mapSats.has(sat) ? chartData : []}
+                receivedPoints={mapSats.has(sat) ? receivedPoints : []}
                 orbitTrack={mapSats.has(sat) ? (orbitDataMap[sat]?.track ?? []) : []}
                 orbitCurrent={mapSats.has(sat) ? (orbitDataMap[sat]?.current ?? null) : null}
                 multiOrbitData={orbitDataMap}
@@ -809,6 +848,7 @@ export default function SatellitesPage() {
                 fleetColorMap={fleetColorMap}
                 deadSatellites={DEAD_SATELLITES}
                 onSatelliteClick={handleSatelliteClick}
+                focusTarget={focusTarget}
               />
             )}
           </div>
@@ -836,8 +876,9 @@ export default function SatellitesPage() {
         {selectedSat && (
           <SatInfoPanel
             satName={selectedSat}
-            rows={panelRows}
-            chartData={chartData}
+            latest={panelLatest}
+            packetCount={panelCount}
+            chartData={panelChart}
             isDead={isDead}
             deadInfo={deadInfo}
             isAnnounced={isAnnouncedSelected}

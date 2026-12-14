@@ -2,46 +2,32 @@
 Каталог спутников Polytech Universe и других.
 
 Источник базовых данных: https://spacepi.space + публичные карточки СПбПУ.
-Хранится в JSON-файле, чтобы admin / moderator могли через UI добавлять
-новые карточки.
+Карточки хранятся в базе и доступны редакторам через UI.
 """
 from __future__ import annotations
 
 import json
+import os
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Field, Session, SQLModel, func, select
 
 from .auth import require_editor
+from .db import get_session
+from .models import ContentMigration
 
 router = APIRouter(prefix="/api/satellites", tags=["satellites"])
 
-DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "satellites.json"
+LEGACY_CATALOG = Path(os.environ.get(
+    "SATELLITE_CATALOG_IMPORT",
+    str(Path(__file__).resolve().parent.parent / "data" / "satellites.json"),
+))
 
 
-class SatelliteInfo(BaseModel):
-    id: str
-    name: str
-    name_en: str
-    norad: int | None = None
-    launch_date: str | None = None      # YYYY-MM-DD
-    orbit_alt_km: int | None = None
-    frequency_mhz: float | None = None
-    protocol: str | None = None
-    form_factor: str | None = None
-    mass_kg: float | None = None
-    status: str = "active"               # active | inactive | lost | announced
-    description: str = ""
-    mission: str = ""
-    image_url: str | None = None
-    source_url: str = "https://spacepi.space"
-
-
-class SatelliteCreate(BaseModel):
+class SatelliteCreate(SQLModel):
     name: str
     name_en: str
     norad: int | None = None
@@ -56,6 +42,15 @@ class SatelliteCreate(BaseModel):
     mission: str = ""
     image_url: str | None = None
     source_url: str = ""
+
+
+class SatelliteInfo(SatelliteCreate):
+    id: str
+
+
+class SatelliteRecord(SatelliteInfo, table=True):
+    id: str = Field(primary_key=True)
+    sort_order: int
 
 
 _DEFAULT: list[dict] = [
@@ -312,83 +307,55 @@ _DEFAULT: list[dict] = [
 ]
 
 
-def _load() -> list[dict]:
-    DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if not DATA_FILE.exists():
-        DATA_FILE.write_text(
-            json.dumps(_DEFAULT, ensure_ascii=False, indent=2), encoding="utf-8"
+def migrate_catalog(session: Session, legacy_file: Path = LEGACY_CATALOG) -> None:
+    migration = "satellite-catalog-v1"
+    if session.get(ContentMigration, migration):
+        return
+
+    if legacy_file.exists():
+        records = [SatelliteInfo.model_validate(item) for item in json.loads(legacy_file.read_text(encoding="utf-8"))]
+        known_ids = {record.id for record in records}
+        records.extend(
+            SatelliteInfo.model_validate(item) for item in _DEFAULT
+            if item["status"] == "announced" and item["id"] not in known_ids
         )
-        return list(_DEFAULT)
+    else:
+        records = [SatelliteInfo.model_validate(item) for item in _DEFAULT]
+
+    for index, record in enumerate(records, start=1):
+        session.add(SatelliteRecord(**record.model_dump(), sort_order=index))
+    session.add(ContentMigration(name=migration))
+
+
+@router.get("/info", response_model=list[SatelliteInfo])
+def list_info(session: Session = Depends(get_session)):
+    return session.exec(select(SatelliteRecord).order_by(SatelliteRecord.sort_order, SatelliteRecord.id)).all()
+
+
+@router.post("/info", response_model=SatelliteInfo)
+def create_info(body: SatelliteCreate, _=Depends(require_editor), session: Session = Depends(get_session)):
+    base_id = body.name_en.lower().replace(" ", "-").replace("/", "-")[:48] or uuid.uuid4().hex[:8]
+    sort_order = (session.exec(select(func.max(SatelliteRecord.sort_order))).one() or 0) + 1
+    fields = body.model_dump()
     try:
-        items = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return list(_DEFAULT)
-
-    # One-off migration: подменяем устаревшее локальное фото PU-3 на
-    # официальное с spacepi.space (запрос пользователя).
-    changed = False
-    OLD_PU3 = {"/pu3-photo.jpg", "pu3-photo.jpg"}
-    NEW_PU3 = "https://spacepi.space/uploads/PU_3_543c54b2af.jpg"
-    for it in items:
-        if it.get("id") == "polytech-universe-3" and it.get("image_url") in OLD_PU3:
-            it["image_url"] = NEW_PU3
-            changed = True
-
-    # Добавляем новые карточки и обновляем характеристики планируемых аппаратов.
-    by_id = {it.get("id"): it for it in items}
-    for d in _DEFAULT:
-        if d.get("status") != "announced":
-            continue
-        existing = by_id.get(d["id"])
-        if existing is None:
-            items.append(dict(d))
-            changed = True
-            continue
-        for key in (
-            "name", "name_en", "orbit_alt_km", "frequency_mhz", "protocol",
-            "form_factor", "mass_kg", "mission", "description", "source_url",
-            "status",
-        ):
-            if existing.get(key) != d.get(key):
-                existing[key] = d.get(key)
-                changed = True
-
-    if changed:
-        try:
-            _save(items)
-        except Exception:
-            pass
-    return items
-
-
-def _save(items: list[dict]) -> None:
-    DATA_FILE.write_text(
-        json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-
-@router.get("/info")
-def list_info():
-    return _load()
-
-
-@router.post("/info")
-def create_info(body: SatelliteCreate, _=Depends(require_editor)):
-    items = _load()
-    new_id = body.name_en.lower().replace(" ", "-").replace("/", "-")[:48] or uuid.uuid4().hex[:8]
-    if any(it["id"] == new_id for it in items):
-        new_id = f"{new_id}-{uuid.uuid4().hex[:4]}"
-    item = SatelliteInfo(id=new_id, **body.model_dump()).model_dump()
-    items.append(item)
-    _save(items)
+        # A savepoint lets two editors create the same name without losing either entry.
+        with session.begin_nested():
+            item = SatelliteRecord(id=base_id, **fields, sort_order=sort_order)
+            session.add(item)
+            session.flush()
+    except IntegrityError:
+        item = SatelliteRecord(id=f"{base_id}-{uuid.uuid4().hex}", **fields, sort_order=sort_order)
+        session.add(item)
+    session.commit()
+    session.refresh(item)
     return item
 
 
 @router.delete("/info/{sat_id}")
-def delete_info(sat_id: str, _=Depends(require_editor)):
-    items = _load()
-    new_items = [it for it in items if it["id"] != sat_id]
-    if len(new_items) == len(items):
+def delete_info(sat_id: str, _=Depends(require_editor), session: Session = Depends(get_session)):
+    item = session.get(SatelliteRecord, sat_id)
+    if item is None:
         raise HTTPException(404, "Not found")
-    _save(new_items)
+    session.delete(item)
+    session.commit()
     return {"ok": True}

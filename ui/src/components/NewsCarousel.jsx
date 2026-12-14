@@ -25,6 +25,8 @@ export default function NewsCarousel({ images = [], compact = false }) {
         key={images[idx]}
         src={images[idx]}
         alt={`Фото ${idx + 1}`}
+        loading={compact ? "lazy" : undefined}
+        decoding="async"
         className="carousel__img"
         onError={(e) => { e.currentTarget.parentElement.style.display = "none"; }}
       />

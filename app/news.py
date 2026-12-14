@@ -4,13 +4,15 @@ import html
 import json
 import os
 import uuid
-from datetime import datetime, timezone
+from calendar import monthrange
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
-from sqlmodel import Session, select
+from sqlalchemy.orm import load_only
+from sqlmodel import Session, col, func, or_, select
 
 from .auth import require_editor
 from .db import get_session
@@ -433,13 +435,12 @@ def _apply_seed_tags(existing: NewsItem, default: NewsItem) -> bool:
     return True
 
 
-def _apply_seed_text_revision(session: Session, existing: NewsItem, default: NewsItem) -> bool:
+def _apply_seed_text_revision(session: Session, existing: NewsItem, default: NewsItem, state: NewsSeedState | None) -> bool:
     """Обновить title/description/content из дефолта, если ревизия в коде новее."""
     target_rev = _SEED_TEXT_REV.get(default.id, 0)
     if not target_rev:
         return False
 
-    state = session.get(NewsSeedState, default.id)
     applied = state.text_revision if state else 0
     if applied >= target_rev:
         return False
@@ -462,7 +463,7 @@ def _apply_seed_text_revision(session: Session, existing: NewsItem, default: New
     return True
 
 
-def _seed_default_news(session: Session):
+def migrate_news(session: Session) -> None:
     """Идемпотентный seed дефолтных новостей.
 
     Логика:
@@ -473,50 +474,44 @@ def _seed_default_news(session: Session):
       * если для id задана `_SEED_TEXT_REV` и ревизия в БД устарела —
         обновляем title/description/content из дефолта.
     """
-    changed = False
     for default in _DEFAULT_NEWS:
         existing = session.get(NewsItem, default.id)
+        state = session.get(NewsSeedState, default.id)
         if existing is None:
+            if state is not None:
+                continue  # An editor deleted a previously imported article.
             item = NewsItem(**default.model_dump())
             _apply_seed_tags(item, default)
             session.add(item)
             rev = _SEED_TEXT_REV.get(default.id, 0)
-            if rev:
-                session.add(NewsSeedState(news_id=default.id, text_revision=rev))
-            changed = True
+            session.add(NewsSeedState(news_id=default.id, text_revision=rev))
             continue
 
         min_views = _MIN_VIEWS.get(default.id)
         if min_views and (existing.views or 0) < min_views:
             existing.views = min_views
             session.add(existing)
-            changed = True
 
         if _apply_seed_tags(existing, default):
             session.add(existing)
-            changed = True
 
-        if _apply_seed_text_revision(session, existing, default):
-            changed = True
+        if not _apply_seed_text_revision(session, existing, default, state) and state is None:
+            session.add(NewsSeedState(news_id=default.id))
 
         # Дата задана редакцией и должна совпасть с календарём сайта.
         if default.id == "n36" and existing.created_at.date() != default.created_at.date():
             existing.created_at = default.created_at
             session.add(existing)
-            changed = True
-
-    if changed:
-        session.commit()
 
 
-def _item_to_dict(item: NewsItem) -> dict:
+def _item_to_dict(item: NewsItem, *, include_content: bool = True) -> dict:
     images = _get_images(item)
     tags = _get_tags(item)
     return {
         "id": item.id,
         "title": item.title,
         "description": item.description,
-        "content": item.content,
+        **({"content": item.content} if include_content else {}),
         "image_url": images[0] if images else None,
         "images": images,
         "tags": tags,
@@ -542,9 +537,79 @@ async def _upload_file(image: UploadFile, news_id: str, idx: int) -> Optional[st
 
 @router.get("")
 def list_news(session: Session = Depends(get_session)):
-    _seed_default_news(session)
     items = session.exec(select(NewsItem).order_by(NewsItem.created_at.desc())).all()
     return [_item_to_dict(i) for i in items]
+
+
+@router.get("/feed")
+def news_feed(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(8, ge=1, le=50),
+    day: date | None = None,
+    tag: str = Query("", max_length=80),
+    q: str = Query("", max_length=160),
+    session: Session = Depends(get_session),
+):
+    filters = []
+    if day is not None:
+        filters.append(func.date(NewsItem.created_at) == day.isoformat())
+    if tag:
+        filters.append(or_(*(
+            col(NewsItem.tags_json).contains(encoded, autoescape=True)
+            for encoded in {json.dumps(tag), json.dumps(tag, ensure_ascii=False)}
+        )))
+    if q.strip():
+        search = q.strip()
+        columns = [NewsItem.title, NewsItem.description, NewsItem.content, NewsItem.tags_json]
+        if session.get_bind().dialect.name == "sqlite":
+            session.connection().connection.driver_connection.create_function(
+                "unicode_lower", 1, lambda value: value.lower() if value is not None else None,
+            )
+            folded = (func.unicode_lower(column) for column in columns)
+        else:
+            # PostgreSQL's C locale lowercases ASCII only.
+            russian_upper = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+            folded = (func.translate(func.lower(column), russian_upper, russian_upper.lower()) for column in columns)
+        filters.append(or_(*(column.contains(search.lower(), autoescape=True) for column in folded)))
+
+    total = session.exec(select(func.count()).select_from(NewsItem).where(*filters)).one()
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    items = session.exec(
+        select(NewsItem)
+        .options(load_only(
+            NewsItem.id, NewsItem.title, NewsItem.description, NewsItem.created_at,
+            NewsItem.image_url, NewsItem.images_json, NewsItem.tags_json, NewsItem.views,
+        ))
+        .where(*filters)
+        .order_by(col(NewsItem.created_at).desc(), NewsItem.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    return {"items": [_item_to_dict(item, include_content=False) for item in items], "total": total, "page": page}
+
+
+@router.get("/tags")
+def news_tags(session: Session = Depends(get_session)):
+    rows = session.exec(select(NewsItem.tags_json).distinct()).all()
+    return sorted({tag for raw in rows for tag in _parse_tags_form(raw)})
+
+
+@router.get("/calendar")
+def news_calendar(month: date, session: Session = Depends(get_session)):
+    first = month.replace(day=1)
+    last = month.replace(day=monthrange(month.year, month.month)[1])
+    items = session.exec(
+        select(NewsItem)
+        .options(load_only(
+            NewsItem.id, NewsItem.title, NewsItem.created_at, NewsItem.image_url, NewsItem.images_json,
+        ))
+        .where(func.date(NewsItem.created_at).between(first.isoformat(), last.isoformat()))
+        .order_by(col(NewsItem.created_at).desc(), NewsItem.id)
+    ).all()
+    return [
+        {"id": item.id, "title": item.title, "created_at": item.created_at.isoformat(), "images": _get_images(item)[:1]}
+        for item in items
+    ]
 
 
 @router.get("/images/{filename}")
@@ -585,10 +650,6 @@ def _get_published_news(session: Session, news_id: str) -> NewsItem:
     item = session.get(NewsItem, news_id)
     if not item:
         raise HTTPException(404, "News not found")
-    if news_id in _TEXT_ONLY_REVISIONS:
-        default = next(entry for entry in _DEFAULT_NEWS if entry.id == news_id)
-        if _apply_seed_text_revision(session, item, default):
-            session.commit()
     return item
 
 

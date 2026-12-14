@@ -1,6 +1,9 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { fetchNews, createNews, updateNews, deleteNews, fetchNewsVkStatus, repostNewsToVk } from "../api";
+import {
+  createNews, deleteNews, fetchNews, fetchNewsById, fetchNewsCalendar, fetchNewsTags,
+  fetchNewsVkStatus, repostNewsToVk, updateNews,
+} from "../api";
 import { useAuth } from "../AuthContext";
 import NewsCarousel from "../components/NewsCarousel";
 import { GuideBanner } from "../components/Hint";
@@ -20,20 +23,17 @@ function isoDay(iso) {
   return iso.slice(0, 10); // "YYYY-MM-DD"
 }
 
-function formatDate(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return `${String(d.getDate()).padStart(2,"0")}.${String(d.getMonth()+1).padStart(2,"0")}.${d.getFullYear()}`;
-}
+const longDate = new Intl.DateTimeFormat("ru-RU", {
+  day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
+});
 
 function formatDateLong(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return `${d.getDate()} ${MONTH_NAMES_RU[d.getMonth()].toLowerCase()} ${d.getFullYear()}`;
+  const day = isoDay(iso);
+  return day ? longDate.format(new Date(day + "T00:00:00Z")) : "";
 }
 
 /* ─── Calendar ──────────────────────────────────────────────────────────── */
-function NewsCalendar({ news, selectedDate, onSelectDate }) {
+function NewsCalendar({ version, selectedDate, onSelectDate }) {
   const navigate = useNavigate();
   const today = new Date();
   const maxYear  = today.getFullYear();
@@ -42,6 +42,24 @@ function NewsCalendar({ news, selectedDate, onSelectDate }) {
   // index current month view
   const [viewYear,  setViewYear]  = useState(maxYear);
   const [viewMonth, setViewMonth] = useState(maxMonth);
+  const [calendar, setCalendar] = useState(null);
+  const [calendarError, setCalendarError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const month = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-01`;
+  const news = calendar?.month === month ? calendar.items : [];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setCalendarError(false);
+    fetchNewsCalendar(month, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setCalendar({ month, items });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCalendarError(true);
+      });
+    return () => controller.abort();
+  }, [month, version, attempt]);
 
   // Build a map: "YYYY-MM-DD" → { thumb, count, firstId }
   const dayMap = useMemo(() => {
@@ -63,8 +81,9 @@ function NewsCalendar({ news, selectedDate, onSelectDate }) {
   }, [news]);
 
   // navigation limits
-  const canPrev = viewYear > CALENDAR_START.year || viewMonth > CALENDAR_START.month;
-  const canNext = viewYear < maxYear || viewMonth < maxMonth;
+  const canPrev = viewYear > CALENDAR_START.year ||
+    (viewYear === CALENDAR_START.year && viewMonth > CALENDAR_START.month);
+  const canNext = viewYear < maxYear || (viewYear === maxYear && viewMonth < maxMonth);
 
   const goPrev = () => {
     if (viewMonth === 0) { setViewYear(y => y - 1); setViewMonth(11); }
@@ -118,6 +137,12 @@ function NewsCalendar({ news, selectedDate, onSelectDate }) {
         </span>
         <button className="nc-nav-btn" onClick={goNext} disabled={!canNext}>›</button>
       </div>
+
+      {calendarError && (
+        <button className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}>
+          Повторить загрузку календаря
+        </button>
+      )}
 
       {/* DOW header */}
       <div className="nc-dow-row">
@@ -192,7 +217,24 @@ function NewsCalendar({ news, selectedDate, onSelectDate }) {
 function NewsFeedCard({ item, isEditor, onDelete, onEdit, onRepostVk, showVk }) {
   const hasImages = item.images?.length > 0;
   const [expanded, setExpanded] = useState(false);
+  const [fullText, setFullText] = useState(null);
+  const [textError, setTextError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const tags = item.tags || [];
+
+  useEffect(() => {
+    if (!expanded || fullText !== null) return;
+    const controller = new AbortController();
+    setTextError(false);
+    fetchNewsById(item.id, controller.signal)
+      .then((article) => {
+        if (!controller.signal.aborted) setFullText(article.content || article.description || "");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setTextError(true);
+      });
+    return () => controller.abort();
+  }, [expanded, fullText, item.id, attempt]);
 
   return (
     <article className={`nf-card news-card-reveal${expanded ? " nf-card--expanded" : ""}`}>
@@ -250,7 +292,12 @@ function NewsFeedCard({ item, isEditor, onDelete, onEdit, onRepostVk, showVk }) 
           <p className="nf-desc">{item.description}</p>
           {expanded && (
             <div className="nf-full-content">
-              {(item.content || item.description || "").split(/\n+/).filter(Boolean).map((p, i) => (
+              {textError ? (
+                <button className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}>
+                  Повторить загрузку текста
+                </button>
+              ) : fullText === null && <p role="status">Загрузка текста…</p>}
+              {fullText?.split(/\n+/).filter(Boolean).map((p, i) => (
                 <p key={i}>{p}</p>
               ))}
             </div>
@@ -356,7 +403,10 @@ function NewsPagination({ page, totalPages, totalItems, onPageChange }) {
 /* ─── Main Page ─────────────────────────────────────────────────────────── */
 export default function NewsPage() {
   const { isEditor, authHeader } = useAuth();
-  const [news,       setNews]       = useState([]);
+  const [feed, setFeed] = useState({ items: [], total: 0, page: 1 });
+  const [loadError, setLoadError] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [allTags, setAllTags] = useState([]);
   const [loading,    setLoading]    = useState(true);
   const [showForm,   setShowForm]   = useState(false);
   const [editingId,  setEditingId]  = useState(null);
@@ -386,24 +436,47 @@ export default function NewsPage() {
       .catch(() => setVkStatus({ configured: false, enabled: false }));
   }, [isEditor, authHeader]);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
-    try { setNews(await fetchNews()); }
-    catch { setNews([]); }
-    finally { setLoading(false); }
-  }, []);
+    setLoadError(false);
+    const timer = setTimeout(async () => {
+      try {
+        const data = await fetchNews({
+          page, day: selectedDate, tag: activeTag, query: searchQuery.trim(), signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setFeed(data);
+      } catch {
+        if (!controller.signal.aborted) setLoadError(true);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, searchQuery ? 250 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [page, selectedDate, searchQuery, activeTag, version]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchNewsTags(controller.signal)
+      .then((tags) => {
+        if (!controller.signal.aborted) setAllTags(tags.sort((a, b) => a.localeCompare(b, "ru")));
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [version]);
 
-  useEffect(() => { setPage(1); }, [selectedDate, searchQuery, activeTag]);
+  const selectDate = (day) => {
+    setPage(1);
+    setSelectedDate(day);
+  };
 
-  const allTags = useMemo(() => {
-    const set = new Set();
-    for (const item of news) {
-      for (const t of item.tags || []) set.add(t);
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, "ru"));
-  }, [news]);
+  const selectTag = (tag) => {
+    setPage(1);
+    setActiveTag(tag);
+  };
 
   const handleImagesChange = (e) => {
     const files = Array.from(e.target.files || []);
@@ -433,7 +506,16 @@ export default function NewsPage() {
     setPostToVk(Boolean(vkStatus.configured && vkStatus.enabled));
   };
 
-  const startEdit = (item) => {
+  const startEdit = async (item) => {
+    setSubmitting(true);
+    try {
+      item = await fetchNewsById(item.id);
+    } catch (error) {
+      alert("Не удалось загрузить новость: " + error.message);
+      return;
+    } finally {
+      setSubmitting(false);
+    }
     setEditingId(item.id);
     setTitle(item.title || "");
     setDescription(item.description || "");
@@ -488,7 +570,7 @@ export default function NewsPage() {
         alert(`Новость сохранена на сайте, но пост в VK не удался:\n${saved.vk.error || "ошибка"}`);
       }
       resetForm();
-      await load();
+      setVersion((value) => value + 1);
     } catch (err) {
       alert("Ошибка: " + (err?.message || err));
     } finally {
@@ -508,39 +590,15 @@ export default function NewsPage() {
 
   const handleDelete = async (id) => {
     if (!confirm("Удалить эту новость?")) return;
-    try { await deleteNews(id, authHeader); await load(); } catch {}
+    try {
+      await deleteNews(id, authHeader);
+      setVersion((value) => value + 1);
+    } catch (error) {
+      alert("Не удалось удалить новость: " + error.message);
+    }
   };
 
-  // Sort newest first, then filter by date / search / tag
-  const sortedNews = useMemo(() => {
-    const sorted = [...news].sort((a, b) =>
-      new Date(b.created_at) - new Date(a.created_at)
-    );
-    const q = searchQuery.trim().toLowerCase();
-    return sorted.filter((n) => {
-      if (selectedDate && isoDay(n.created_at) !== selectedDate) return false;
-      if (activeTag && !(n.tags || []).includes(activeTag)) return false;
-      if (!q) return true;
-      const hay = [
-        n.title,
-        n.description,
-        n.content,
-        ...(n.tags || []),
-      ].join(" ").toLowerCase();
-      return hay.includes(q);
-    });
-  }, [news, selectedDate, searchQuery, activeTag]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedNews.length / NEWS_PAGE_SIZE));
-
-  useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
-
-  const paginatedNews = useMemo(() => {
-    const start = (page - 1) * NEWS_PAGE_SIZE;
-    return sortedNews.slice(start, start + NEWS_PAGE_SIZE);
-  }, [sortedNews, page]);
+  const totalPages = Math.max(1, Math.ceil(feed.total / NEWS_PAGE_SIZE));
 
   const goToPage = (next) => {
     const p = Math.min(totalPages, Math.max(1, next));
@@ -620,7 +678,8 @@ export default function NewsPage() {
             className="form-input news-search-input"
             placeholder="Поиск по новостям…"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setPage(1); setSearchQuery(e.target.value); }}
+            maxLength={160}
           />
         </label>
         {allTags.length > 0 && (
@@ -628,7 +687,7 @@ export default function NewsPage() {
             <button
               type="button"
               className={`news-tag${activeTag == null ? " news-tag--active" : ""}`}
-              onClick={() => setActiveTag(null)}
+              onClick={() => selectTag(null)}
             >
               Все
             </button>
@@ -637,7 +696,7 @@ export default function NewsPage() {
                 key={tag}
                 type="button"
                 className={`news-tag${activeTag === tag ? " news-tag--active" : ""}`}
-                onClick={() => setActiveTag((prev) => (prev === tag ? null : tag))}
+                onClick={() => selectTag(activeTag === tag ? null : tag)}
               >
                 {tag}
               </button>
@@ -745,13 +804,18 @@ export default function NewsPage() {
             <div style={{ textAlign: "center", padding: 60, color: "var(--text-muted)" }}>
               <span className="spinner" style={{ width: 24, height: 24 }} /> Загрузка…
             </div>
-          ) : sortedNews.length === 0 ? (
+          ) : loadError ? (
+            <div className="card" role="alert">
+              Не удалось загрузить новости.{" "}
+              <button className="btn btn-sm" onClick={() => setVersion((value) => value + 1)}>Повторить</button>
+            </div>
+          ) : feed.total === 0 ? (
             <div style={{ textAlign: "center", padding: 60, color: "var(--text-muted)" }}>
               {selectedDate
                 ? `Новостей за ${selectedDate} нет. `
-                : "Новостей пока нет. Добавьте первую!"}
+                : searchQuery || activeTag ? "По вашему запросу ничего не найдено." : "Новостей пока нет."}
               {selectedDate && (
-                <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => setSelectedDate(null)}>
+                <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => selectDate(null)}>
                   Показать все
                 </button>
               )}
@@ -759,9 +823,9 @@ export default function NewsPage() {
           ) : (
             <>
               <div className="news-feed">
-                {paginatedNews.map((item, idx) => (
+                {feed.items.map((item) => (
                   <NewsFeedCard
-                    key={item.id}
+                    key={`${item.id}:${version}`}
                     item={item}
                     isEditor={isEditor}
                     onDelete={handleDelete}
@@ -772,9 +836,9 @@ export default function NewsPage() {
                 ))}
               </div>
               <NewsPagination
-                page={page}
+                page={feed.page}
                 totalPages={totalPages}
-                totalItems={sortedNews.length}
+                totalItems={feed.total}
                 onPageChange={goToPage}
               />
             </>
@@ -784,9 +848,9 @@ export default function NewsPage() {
         {/* Right: calendar (sticky) */}
         <div className="news-calendar-col">
           <NewsCalendar
-            news={news}
+            version={version}
             selectedDate={selectedDate}
-            onSelectDate={setSelectedDate}
+            onSelectDate={selectDate}
           />
         </div>
       </div>

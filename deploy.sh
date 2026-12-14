@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy.sh — pull latest code and restart services with zero downtime.
+# deploy.sh — pull latest code, recreate services and verify the site.
 # Usage:
 #   ./deploy.sh             # full redeploy (pull + rebuild + restart)
 #   ./deploy.sh --no-pull   # skip git pull (e.g. already on the right commit)
@@ -10,6 +10,7 @@ set -euo pipefail
 # ── Configurable defaults ──────────────────────────────────────────────────────
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}"
 GIT_BRANCH="${GIT_BRANCH:-main}"
+PUBLIC_CHECK_URL="${PUBLIC_CHECK_URL:-https://poly-space.ru}"
 PULL=true
 BUILD=true
 
@@ -44,6 +45,7 @@ fi
 [[ -f "$COMPOSE_FILE" ]] || fail "$COMPOSE_FILE not found"
 
 command -v docker &>/dev/null || fail "docker is not installed"
+command -v python3 &>/dev/null || fail "python3 is not installed"
 docker compose version &>/dev/null || fail "docker compose plugin not found"
 
 # ── 3. Build images ────────────────────────────────────────────────────────────
@@ -69,6 +71,21 @@ for i in $(seq 1 30); do
   sleep 2
 done
 
+# Preserve the old catalog before replacing the container that held it.
+catalog_backup="data/migrations/satellites.json"
+old_api="$(docker compose -f "$COMPOSE_FILE" ps -q api)"
+if [[ -n "$old_api" && ! -f "$catalog_backup" ]] &&
+  docker compose -f "$COMPOSE_FILE" exec -T api test -f /app/data/satellites.json; then
+  mkdir -p "$(dirname "$catalog_backup")"
+  catalog_temp="$(mktemp "${catalog_backup}.XXXXXX")"
+  trap 'rm -f -- "$catalog_temp"' EXIT
+  docker cp "$old_api:/app/data/satellites.json" "$catalog_temp"
+  chmod 644 "$catalog_temp"
+  mv "$catalog_temp" "$catalog_backup"
+  trap - EXIT
+  ok "Legacy satellite catalog saved"
+fi
+
 # Recreate api and ui (--no-deps because db is already up)
 docker compose -f "$COMPOSE_FILE" up -d --no-deps --force-recreate api ui
 ok "Services started"
@@ -89,7 +106,16 @@ for i in $(seq 1 30); do
   sleep 3
 done
 
-# ── 6. Print status ────────────────────────────────────────────────────────────
+# ── 6. Check public routes and print status ────────────────────────────────────
+for i in 1 2 3; do
+  if python3 scripts/smoke_site.py "$PUBLIC_CHECK_URL"; then
+    ok "Public site passed smoke checks"
+    break
+  fi
+  [[ $i -eq 3 ]] && fail "Public site smoke checks failed"
+  sleep 3
+done
+
 echo ""
 docker compose -f "$COMPOSE_FILE" ps
 echo ""

@@ -64,6 +64,10 @@ class NewsSeedState(SQLModel, table=True):
     text_revision: int = Field(default=0)
 
 
+class ContentMigration(SQLModel, table=True):
+    name: str = Field(primary_key=True)
+
+
 class ArtekRegistration(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     full_name: str

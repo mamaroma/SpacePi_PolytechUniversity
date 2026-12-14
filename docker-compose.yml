@@ -35,11 +35,13 @@ services:
       SDR_IDLE_SPECTRUM: "1"
       # Архивные CSV (телеметрия PU-1..PU-6 и AIS-сессии), смонтированы ниже
       TELEAIS_DATA_DIR: "/app/tele-ais_data"
+      SATELLITE_CATALOG_IMPORT: "/app/data/migrations/satellites.json"
     volumes:
       # Persist Telethon session file (re-use existing session)
       - ./telemetry_session.session:/app/telemetry_session.session
       # Persist uploaded news images for API and VK crosspost
       - ./data/news/images:/app/data/news/images
+      - ./data/migrations:/app/data/migrations:ro
       # Mount SDR data directory (contains nothing.iq and recordings)
       - ./sdr/sdr_web_test/data:/app/sdr/sdr_web_test/data
       # Архив телеметрии и AIS (read-only) — на сервере положен в /opt/spacepi

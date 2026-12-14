@@ -8,24 +8,24 @@ from typing import Optional, List, Dict, Any
 
 from fastapi import FastAPI, Depends, Query, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlmodel import Session, select
+from sqlmodel import Session, case, col, func, select, text
 
 from sgp4.api import Satrec, jday
 import math
 
 from telemetry_config import settings
-from .db import init_db, get_session
+from .db import engine, init_db, get_session
 from .collector import collect_last_month
 from .models import TelemetryPacket
 from .collect_api import router as collect_router
-from .news import router as news_router
+from .news import migrate_news, router as news_router
 from .auth import router as auth_router
 from .user_models import User  # noqa: F401 — registers User table with SQLModel metadata
 from .models import ArtekChallengeSession, ArtekChallengeSubmission, ArtekRegistration, NewsItem, NewsSeedState  # noqa: F401 — registers tables with SQLModel metadata
 from .sdr_bridge import attach_sdr, sdr_startup, sdr_shutdown
 from .decode_api import router as decode_router
 from .storage_api import router as storage_router, seed_demo_storage
-from .satellites_api import router as satellites_info_router
+from .satellites_api import migrate_catalog, router as satellites_info_router
 from .gallery_api import router as gallery_router
 from .ingest_api import router as ingest_router
 from .teleais_api import router as teleais_router
@@ -55,6 +55,12 @@ async def _auto_collect_loop():
 async def _lifespan(app: FastAPI):
     # ── startup ──────────────────────────────────────────────────────────────
     init_db()
+    with Session(engine) as session:
+        if engine.dialect.name == "postgresql":
+            session.execute(text("SELECT pg_advisory_xact_lock(768426532)"))
+        migrate_catalog(session)
+        migrate_news(session)
+        session.commit()
     try:
         from .ingest_api import backfill_stored_packets
         filled = backfill_stored_packets()
@@ -275,6 +281,72 @@ def get_telemetry(
 
     q = q.order_by(TelemetryPacket.ts_utc).limit(limit)
     return session.exec(q).all()
+
+
+@app.get("/api/telemetry/dashboard")
+def telemetry_dashboard(
+    sat: str = Query("Polytech_Universe-3", min_length=1, max_length=80),
+    days: int = Query(365, ge=1, le=366),
+    after_id: int | None = Query(None, ge=0),
+    session: Session = Depends(get_session),
+):
+    """UTC-day summaries. Delta responses replace entire affected days, including backfill."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    packet = TelemetryPacket
+    day = func.date(packet.ts_utc)
+    window = (packet.satellite == sat, packet.ts_utc >= start, packet.ts_utc <= now)
+    query = select(
+        day.label("day"),
+        packet.id,
+        packet.temp_c,
+        packet.battery_capacity_pct,
+        packet.solar_total_mw,
+        packet.tle_lat,
+        packet.tle_lon,
+        func.row_number().over(
+            partition_by=day,
+            order_by=(
+                case((col(packet.tle_lat).is_not(None) & col(packet.tle_lon).is_not(None), 0), else_=1),
+                col(packet.ts_utc).desc(),
+                col(packet.id).desc(),
+            ),
+        ).label("position_order"),
+    ).where(*window)
+    if after_id is not None:
+        changed_days = select(day).where(*window, packet.id > after_id).distinct()
+        query = query.where(day.in_(changed_days))
+    samples = query.subquery().c
+    result = session.exec(select(
+        samples.day,
+        func.count().label("packet_count"),
+        func.max(samples.id).label("last_id"),
+        func.avg(samples.temp_c).label("temp_c"),
+        func.avg(samples.battery_capacity_pct).label("battery_capacity_pct"),
+        func.avg(samples.solar_total_mw).label("solar_total_mw"),
+        func.max(case((samples.position_order == 1, samples.tle_lat))).label("tle_lat"),
+        func.max(case((samples.position_order == 1, samples.tle_lon))).label("tle_lon"),
+    ).group_by(samples.day).order_by(samples.day)).all()
+    cursor = max([after_id or 0, *(row.last_id for row in result)])
+    buckets = [
+        {
+            "day": str(row.day), "packet_count": row.packet_count,
+            "temp_c": row.temp_c, "battery_capacity_pct": row.battery_capacity_pct,
+            "solar_total_mw": row.solar_total_mw, "tle_lat": row.tle_lat, "tle_lon": row.tle_lon,
+        }
+        for row in result
+    ]
+    latest = None
+    if buckets:
+        latest = session.exec(select(
+            packet.ts_utc, packet.temp_c, packet.battery_capacity_pct, packet.solar_total_mw,
+            packet.rssi_dbm, packet.uptime_sec, packet.reset_count, packet.vbus_mv, packet.ibus_ma,
+        ).where(*window, packet.id <= cursor)
+            .order_by(col(packet.ts_utc).desc(), col(packet.id).desc()).limit(1)).first()
+        if latest:
+            latest = dict(latest._mapping)
+            latest["ts_utc"] = latest["ts_utc"].replace(tzinfo=timezone.utc)
+    return {"start_day": start.date().isoformat(), "cursor": cursor, "buckets": buckets, "latest": latest}
 
 
 @app.get("/api/satellites")

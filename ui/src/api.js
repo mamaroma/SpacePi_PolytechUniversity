@@ -43,7 +43,13 @@ export async function fetchTelemetry({ sat, from, to, limit = 200000 }) {
   return fetchJson(`${API_BASE}/api/telemetry?${qs.toString()}`);
 }
 
-export async function fetchOrbitTrack({ sat, at, minutes = 180, step_sec = 20 }) {
+export async function fetchTelemetryDashboard({ sat, afterId, signal }) {
+  const qs = new URLSearchParams({ sat });
+  if (afterId != null) qs.set("after_id", String(afterId));
+  return fetchJson(`${API_BASE}/api/telemetry/dashboard?${qs}`, { signal });
+}
+
+export async function fetchOrbitTrack({ sat, at, minutes = 180, step_sec = 20, signal }) {
   const qs = new URLSearchParams({
     sat,
     at: at.toISOString(),
@@ -51,7 +57,7 @@ export async function fetchOrbitTrack({ sat, at, minutes = 180, step_sec = 20 })
     step_sec: String(step_sec),
   });
 
-  return fetchJson(`${API_BASE}/api/orbit/track?${qs.toString()}`);
+  return fetchJson(`${API_BASE}/api/orbit/track?${qs.toString()}`, { signal });
 }
 
 export async function runCollect({ sat, days } = {}) {
@@ -72,12 +78,24 @@ export async function runCollect({ sat, days } = {}) {
 
 /* ── News ──────────────────────────────────────────── */
 
-export async function fetchNews() {
-  return fetchJson(`${API_BASE}/api/news`);
+export async function fetchNews({ page, day, tag, query, signal }) {
+  const qs = new URLSearchParams({ page: String(page) });
+  if (day) qs.set("day", day);
+  if (tag) qs.set("tag", tag);
+  if (query) qs.set("q", query);
+  return fetchJson(`${API_BASE}/api/news/feed?${qs}`, { signal });
 }
 
-export async function fetchNewsById(id) {
-  return fetchJson(`${API_BASE}/api/news/${id}`);
+export async function fetchNewsTags(signal) {
+  return fetchJson(`${API_BASE}/api/news/tags`, { signal });
+}
+
+export async function fetchNewsCalendar(month, signal) {
+  return fetchJson(`${API_BASE}/api/news/calendar?${new URLSearchParams({ month })}`, { signal });
+}
+
+export async function fetchNewsById(id, signal) {
+  return fetchJson(`${API_BASE}/api/news/${id}`, { signal });
 }
 
 export async function createNews({ title, description, content, tags = [], images = [], postToVk = true }, authHeader = {}) {

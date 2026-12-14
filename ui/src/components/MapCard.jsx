@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   MapContainer,
@@ -9,6 +9,7 @@ import {
   Circle,
   CircleMarker,
   AttributionControl,
+  useMap,
 } from "react-leaflet";
 import { DARK_TILE_PROPS } from "../mapTiles";
 import L from "leaflet";
@@ -157,8 +158,22 @@ function coverageMetersFor(satName) {
 }
 const COVERAGE_M_DEFAULT = 2_200_000;
 
+function MapSatelliteFocus({ target, data }) {
+  const map = useMap();
+  const focused = useRef(null);
+  const position = target && data[target.name]?.current;
+  const lat = position?.lat;
+  const lon = position?.lon;
+  useEffect(() => {
+    if (!target || focused.current === target.token || !validLL(lat, lon)) return;
+    focused.current = target.token;
+    map.panTo([Number(lat), Number(lon)]);
+  }, [target, lat, lon, map]);
+  return null;
+}
+
 // ─── Component ────────────────────────────────────────────────
-export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, multiOrbitData = {}, mapSats = new Set(), fleetColorMap = {}, deadSatellites = {}, onSatelliteClick }) {
+export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, multiOrbitData = {}, mapSats = new Set(), fleetColorMap = {}, deadSatellites = {}, onSatelliteClick, focusTarget }) {
   const [showCoverage, setShowCoverage] = useState(true);
   const [nikOverlayOpen, setNikOverlayOpen] = useState(false);
 
@@ -295,6 +310,7 @@ export default function MapCard({ receivedPoints, orbitTrack, orbitCurrent, mult
 
           {/* ── Dark base tiles ─────────────────────────────── */}
           <TileLayer {...DARK_TILE_PROPS} />
+          <MapSatelliteFocus target={focusTarget} data={multiOrbitData} />
 
           {/* ── НИК СПбПУ — клик открывает модальный оверлей (рендерится в body) ── */}
           <Marker

@@ -3,8 +3,6 @@ import { createPortal } from "react-dom";
 import Globe from "react-globe.gl";
 import * as THREE from "three";
 
-import { API_BASE as _API_BASE } from "../api";
-const API_BASE = _API_BASE || "";
 
 const POLYTECH_HTML_DATA = [
   { lat: 60.01, lng: 30.38, label: "SPbPU", id: "spbpu" },
@@ -307,22 +305,6 @@ function makeSatelliteSprite(r, opts = {}) {
   return spr;
 }
 
-async function fetchOrbitTrack({ sat, atIso, minutes, stepSec }) {
-  const qs = new URLSearchParams({
-    sat,
-    at: atIso,
-    minutes: String(minutes),
-    step_sec: String(stepSec)
-  });
-
-  const r = await fetch(`${API_BASE}/api/orbit/track?` + qs.toString());
-  if (!r.ok) {
-    const txt = await r.text().catch(() => "");
-    throw new Error(`HTTP ${r.status}: ${txt.slice(0, 200)}`);
-  }
-  return await r.json();
-}
-
 // --------------------
 // Sun dir (простая аппроксимация)
 // --------------------
@@ -444,10 +426,8 @@ export function coverageRadiusMeters(altKm) {
 
 export default function GlobeCard({
   sat,
-  atIso,
-  minutes,
-  stepSec,
-  orbitData: orbitDataProp = null,
+  orbitError,
+  orbitData: orbit = null,
   multiOrbitData = {},
   mapSats = new Set(),
   fleetColorMap = {},
@@ -491,8 +471,6 @@ export default function GlobeCard({
     target: null
   });
 
-  const [orbitLocal, setOrbitLocal] = useState(null);
-  const [err, setErr] = useState("");
   // Текстура cubesat загружается асинхронно. Чтобы перерисовать
   // спрайт, когда она появится, держим простой tick.
   const [textureTick, setTextureTick] = useState(0);
@@ -502,8 +480,6 @@ export default function GlobeCard({
     _cubesatListeners.add(fn);
     return () => { _cubesatListeners.delete(fn); };
   }, []);
-  // Use parent-supplied data when available, fall back to local fetch
-  const orbit = orbitDataProp ?? orbitLocal;
   // true once the THREE.js scene is ready — guards the orbit drawing effect
   const [globeReady, setGlobeReady] = useState(false);
 
@@ -535,19 +511,6 @@ export default function GlobeCard({
   const track = useMemo(() => orbit?.track ?? [], [orbit]);
   const current = useMemo(() => orbit?.current ?? null, [orbit]);
   const segments = useMemo(() => splitByDateline(track), [track]);
-
-  // ---- fetch orbit (only when parent didn't provide data)
-  useEffect(() => {
-    if (orbitDataProp !== null) return;  // parent handles fetching
-    let alive = true;
-    setErr("");
-
-    fetchOrbitTrack({ sat, atIso, minutes, stepSec })
-      .then((data) => { if (alive) setOrbitLocal(data); })
-      .catch((e) => { if (alive) setErr(String(e?.message ?? e)); });
-
-    return () => { alive = false; };
-  }, [sat, atIso, minutes, stepSec, orbitDataProp]);
 
   // ---- load countries
   useEffect(() => {
@@ -974,7 +937,7 @@ export default function GlobeCard({
     const g = globeRef.current;
     if (!g?.pointOfView) return;
     const oData =
-      (focusTarget.name === sat ? (orbitDataProp ?? orbitLocal) : null) ||
+      (focusTarget.name === sat ? orbit : null) ||
       multiOrbitData[focusTarget.name] ||
       deadSatellites[focusTarget.name] ||
       announcedSatellites[focusTarget.name];
@@ -986,7 +949,7 @@ export default function GlobeCard({
         900
       );
     } catch {}
-  }, [focusTarget, globeReady, multiOrbitData, sat, orbitDataProp, orbitLocal, deadSatellites, announcedSatellites]);
+  }, [focusTarget, globeReady, multiOrbitData, sat, orbit, deadSatellites, announcedSatellites]);
 
   // -------------------------
   // UI sizing (вынесено в константы, чтобы проще править)
@@ -1014,8 +977,8 @@ export default function GlobeCard({
       <div className="card-header">
         <span className="card-title">🌍 Orbit Ground Track (TLE/SGP4) — 3D Globe</span>
         <span className="card-meta">
-          {err
-            ? <span style={{ color: "var(--red)" }}>Orbit error: {err}</span>
+          {orbitError
+            ? <span style={{ color: "var(--red)" }}>Orbit error: {orbitError}</span>
             : `${track.length} pts · WASD/Arrows rotate · +/- zoom`}
         </span>
       </div>
